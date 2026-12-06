@@ -56,6 +56,8 @@ test("datesIn / blockedDates: single dates, ISO, ranges (ends included), notes a
   assert.deepEqual(std.datesIn("sab 12 dic 2026"), ["20261212"]);
   assert.deepEqual(std.datesIn("12 декабря 2026"), ["20261212"]);
   assert.deepEqual(std.datesIn("12 December 2026"), ["20261212"]);
+  assert.deepEqual(std.datesIn("Friday, December 25, 2026"), ["20261225"]);
+  assert.deepEqual(std.datesIn("December 25th 2026"), ["20261225"]);
   assert.deepEqual(std.datesIn("31.02.2026"), []);
   assert.deepEqual(std.datesIn("ferie"), []);
   assert.deepEqual([...std.blockedDates([["data", "nota"], ["12.12.2026", "x"], ["13.12.2026"]])].sort(), ["20261212", "20261213"]);
