@@ -629,7 +629,9 @@ async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
     tabs[key] = { headers: l.data.headers.slice(), rows };
   });
   const source = Object.values(sources).reduce((w, s) => (RANK[s] > RANK[w] ? s : w), "sheet");
-  return { items, source, sources, tabs, standard: standardSessions(items, loaded[TAB_KEYS.indexOf("masterclass")], booked, nowMs, noDatesConfigured, noDates) };
+  return { items, source, sources, tabs, standard: standardSessions(items, loaded[TAB_KEYS.indexOf("masterclass")], booked, nowMs, noDatesConfigured, noDates),
+    // diagnostic for the owner: is the tab DateNoWorkshop configured and read, and how many dates does it block
+    standardStatus: { dateNoWorkshop: !noDatesConfigured ? "not_configured" : noDates ? noDates.source : "unavailable", blockedDates: noDates ? noDates.data.blocked.size : 0 } };
 }
 
 // Standard workshops (see _standard.js): added to `items` as bookable sessions (so create-checkout charges them like any

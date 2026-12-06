@@ -203,7 +203,7 @@ test("endpoint version 2: shape, sorted items, tabs, headers", async () => {
   assert.equal(r.headers["Cache-Control"], "public, max-age=60");
   assert.equal(r.headers["Access-Control-Allow-Origin"], "*");
   const body = JSON.parse(r.body);
-  assert.deepEqual(Object.keys(body), ["version", "source", "sources", "items", "tabs", "standard"]);
+  assert.deepEqual(Object.keys(body), ["version", "source", "sources", "items", "tabs", "standard", "standardStatus"]);
   assert.equal(body.version, 2);
   assert.equal(body.source, "sheet");
   assert.deepEqual(body.sources, { vasi: "sheet", masterclass: "sheet", certificati: "sheet" });

@@ -49,7 +49,10 @@ function romeToday(nowMs) {
   return { y: get("year"), m: get("month"), d: get("day") };
 }
 
-const DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b|\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
+// "12.12.2026", "12/12/2026", "2026-12-12" and written months ("12 dicembre 2026", "sab 12 dic 2026", "December 12, 2026" without
+// the comma, "12 декабря 2026"): the month is recognised by its first three letters (it, en, ru).
+const MONTHS = { gen: 1, jan: 1, янв: 1, feb: 2, фев: 2, mar: 3, мар: 3, apr: 4, апр: 4, mag: 5, may: 5, май: 5, мая: 5, giu: 6, jun: 6, июн: 6, lug: 7, jul: 7, июл: 7, ago: 8, aug: 8, авг: 8, set: 9, sep: 9, сен: 9, ott: 10, oct: 10, окт: 10, nov: 11, ноя: 11, dic: 12, dec: 12, дек: 12 };
+const DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b|\b(\d{4})-(\d{1,2})-(\d{1,2})\b|(?<![\d\p{L}])(\d{1,2})\.?\s+(\p{L}{3,})\.?,?\s+(\d{4})(?!\d)/gu;
 const RANGE_SEP = /^\s*(?:-|\u2013|\u2014|\.\.\.|to|al|a|fino al)\s*$/i;
 const MAX_RANGE_DAYS = 366;
 
@@ -61,7 +64,14 @@ function datesIn(text) {
   let m;
   DATE_RE.lastIndex = 0;
   while ((m = DATE_RE.exec(s))) {
-    const y = m[3] ? +m[3] : +m[4], mo = m[3] ? +m[2] : +m[5], d = m[3] ? +m[1] : +m[6];
+    let y, mo, d;
+    if (m[3]) { y = +m[3]; mo = +m[2]; d = +m[1]; }
+    else if (m[4]) { y = +m[4]; mo = +m[5]; d = +m[6]; }
+    else {
+      mo = MONTHS[m[8].slice(0, 3).toLowerCase()];
+      if (!mo) continue;
+      y = +m[9]; d = +m[7];
+    }
     const chk = new Date(Date.UTC(y, mo - 1, d, 12));
     if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== mo - 1 || chk.getUTCDate() !== d) continue;
     found.push({ at: m.index, end: m.index + m[0].length, t: chk.getTime() });

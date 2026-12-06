@@ -53,6 +53,9 @@ test("datesIn / blockedDates: single dates, ISO, ranges (ends included), notes a
   assert.deepEqual(std.datesIn("2026-12-24"), ["20261224"]);
   assert.deepEqual(std.datesIn("24.12.2026 - 26.12.2026"), ["20261224", "20261225", "20261226"]);
   assert.deepEqual(std.datesIn("dal 24.12.2026 al 25.12.2026"), ["20261224", "20261225"]);
+  assert.deepEqual(std.datesIn("sab 12 dic 2026"), ["20261212"]);
+  assert.deepEqual(std.datesIn("12 декабря 2026"), ["20261212"]);
+  assert.deepEqual(std.datesIn("12 December 2026"), ["20261212"]);
   assert.deepEqual(std.datesIn("31.02.2026"), []);
   assert.deepEqual(std.datesIn("ferie"), []);
   assert.deepEqual([...std.blockedDates([["data", "nota"], ["12.12.2026", "x"], ["13.12.2026"]])].sort(), ["20261212", "20261213"]);
@@ -64,15 +67,18 @@ test("the dates of the tab DateNoWorkshop have no standard sessions, the other d
   assert.ok(ids.includes("sh-20261211") && ids.includes("sw-20261213") && ids.includes("sh-20261218"));
   assert.ok(!ids.some((id) => /2026(1212|1219|1220)$/.test(id)));
   assert.ok(!r.items["sh-20261212"]);
+  assert.deepEqual(r.standardStatus, { dateNoWorkshop: "sheet", blockedDates: 3 });
 });
 
 test("DateNoWorkshop configured but unreadable: nothing is offered; not configured: every date is offered", async () => {
   const failing = await load(mc(OLD), null);
   assert.deepEqual(failing.standard, []);
+  assert.equal(failing.standardStatus.dateNoWorkshop, "unavailable");
   assert.ok(!Object.keys(failing.items).some((id) => /^s[hw]-/.test(id)));
   const { CATALOGUE_DATENOWORKSHOP_CSV_URL, ...without } = env;
   const all = await load(mc(OLD), NO, without);
   assert.ok(all.standard.some((s) => s.id === "sh-20261212"));
+  assert.equal(all.standardStatus.dateNoWorkshop, "not_configured");
 });
 
 test("the special workshops of the tab Masterclass no longer block anything", async () => {
