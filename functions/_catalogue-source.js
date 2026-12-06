@@ -74,6 +74,7 @@ const TABS = {
   },
 };
 const TAB_KEYS = Object.keys(TABS);
+const NODATES_ENV = "CATALOGUE_DATENOWORKSHOP_CSV_URL"; // tab DateNoWorkshop: dates without standard workshops (see _standard.js)
 const RANK = { sheet: 0, stale: 1, snapshot: 2 };
 
 // One fetch slot (cache, back-off, shared in-flight request) per sheet: "legacy" or a tab key.
@@ -565,7 +566,22 @@ async function loadSource(name, varName, parse, env, fetchImpl, nowMs, timeoutMs
 // Three-tab mode: every tab falls back on its own (stale copy, then snapshot items of its type).
 // Merges the tabs in order vasi, masterclass, certificati: an id already taken by an earlier tab
 // is rejected from the later one (warn, id only). Returns the getCatalogue() result.
+// Tab DateNoWorkshop: any cell with a date (or a range of dates) blocks it. Returns {dropped: [], blocked: Set}.
+function parseNoDatesCsv(text) {
+  let rows;
+  try {
+    rows = parseCsv(text);
+  } catch (_) {
+    throw new SheetError("csv_malformed");
+  }
+  return { dropped: [], blocked: standard.blockedDates(rows) };
+}
+
 async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
+  const noDatesConfigured = !!(env[NODATES_ENV] && String(env[NODATES_ENV]).trim());
+  const noDatesP = noDatesConfigured
+    ? loadSource("nodates", NODATES_ENV, parseNoDatesCsv, env, fetchImpl, nowMs, timeoutMs).catch(() => null)
+    : Promise.resolve(null);
   const loaded = await Promise.all(
     TAB_KEYS.map(async (key) => {
       try {
@@ -576,6 +592,7 @@ async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
       }
     })
   );
+  const noDates = await noDatesP;
   const booked = localBookedSeats(nowMs);
   const items = {};
   const sources = {};
@@ -612,20 +629,22 @@ async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
     tabs[key] = { headers: l.data.headers.slice(), rows };
   });
   const source = Object.values(sources).reduce((w, s) => (RANK[s] > RANK[w] ? s : w), "sheet");
-  return { items, source, sources, tabs, standard: standardSessions(items, loaded[TAB_KEYS.indexOf("masterclass")], booked, nowMs) };
+  return { items, source, sources, tabs, standard: standardSessions(items, loaded[TAB_KEYS.indexOf("masterclass")], booked, nowMs, noDatesConfigured, noDates) };
 }
 
 // Standard workshops (see _standard.js): added to `items` as bookable sessions (so create-checkout charges them like any
-// masterclass) and returned as a list for the site. Only when the Masterclass tab was read from the sheet (fresh or stale):
-// the special dates that block the standard ones are unknown otherwise. Sheet rows with a standard id (written by the
-// Apps Script at the first booking) only contribute their seats_booked; the ones that are no longer offered are removed.
-function standardSessions(items, mcLoad, localBooked, nowMs) {
+// masterclass) and returned as a list for the site. The dates of the tab DateNoWorkshop are left out; when that tab is
+// configured but cannot be read nothing is offered (fail closed), when it is not configured every date is offered (warning).
+// Sheet rows of the tab Masterclass with a standard id (written by the Apps Script at the first booking) only contribute
+// their seats_booked; the ones that are no longer offered are removed. Without the tab Masterclass only the bookings
+// seen by this instance are known.
+function standardSessions(items, mcLoad, localBooked, nowMs, noDatesConfigured, noDates) {
   for (const id of Object.keys(items)) if (standard.isStandardId(id)) delete items[id];
-  if (!mcLoad) return [];
-  const blocked = standard.specialDates(mcLoad.data.rows);
+  if (noDatesConfigured && !noDates) return [];
+  if (!noDatesConfigured) warnOnce("nodates_not_configured", { event: "standard_dates_not_configured", variable: NODATES_ENV, fallback: "all_dates_offered" });
   const list = [];
-  for (const s of standard.sessions(nowMs, blocked)) {
-    const raw = mcLoad.data.items[s.id];
+  for (const s of standard.sessions(nowMs, noDates ? noDates.data.blocked : new Set())) {
+    const raw = mcLoad && mcLoad.data.items[s.id];
     const item = publicItem(standard.itemOf(s, raw ? raw.seatsBooked : 0), false, localBooked.get(s.id) || 0);
     if (Object.prototype.hasOwnProperty.call(items, s.id)) continue; // an id of another tab: never shadowed
     items[s.id] = item;

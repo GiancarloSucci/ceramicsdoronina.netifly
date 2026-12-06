@@ -3,8 +3,7 @@
 // from a fixed weekly schedule (Fri 18:00, Sat 11:00, Sun 11:00; 2h15; 45 EUR per person; 6 seats), paid 100%
 // online through the normal checkout. They are NOT rows of the Google Sheet: a session only gets a row in the tab
 // Masterclass (written by the Apps Script) when its first booking is paid, so the seats booked survive.
-// A date on which the sheet lists a SPECIAL workshop (any other Masterclass row) is blocked: it is booked as that
-// special workshop only. The leading underscore keeps Netlify from treating this file as a function.
+// The dates listed in the tab DateNoWorkshop of the sheet are blocked, even on a Friday/Saturday/Sunday. The leading underscore keeps Netlify from treating this file as a function.
 
 const PRICE_CENTS = 4500;
 const SEATS_TOTAL = 6;
@@ -50,14 +49,38 @@ function romeToday(nowMs) {
   return { y: get("year"), m: get("month"), d: get("day") };
 }
 
-// Dates (YYYYMMDD) of the special workshops of the sheet: every row of the Masterclass tab that is not a standard one.
-function specialDates(rows) {
-  const out = new Set();
-  for (const r of rows || []) {
-    if (isStandardId(r.id)) continue;
-    const k = dateKey(r.row && r.row.date);
-    if (k) out.add(k);
+const DATE_RE = /\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b|\b(\d{4})-(\d{1,2})-(\d{1,2})\b/g;
+const RANGE_SEP = /^\s*(?:-|\u2013|\u2014|\.\.\.|to|al|a|fino al)\s*$/i;
+const MAX_RANGE_DAYS = 366;
+
+// All the dates of ONE cell of the tab DateNoWorkshop, as "YYYYMMDD": every date written in it ("12.12.2026", "2026-12-12"),
+// and a range "24.12.2026 - 26.12.2026" (also "to" / "al") expands to every day of it, ends included.
+function datesIn(text) {
+  const s = String(text == null ? "" : text);
+  const found = [];
+  let m;
+  DATE_RE.lastIndex = 0;
+  while ((m = DATE_RE.exec(s))) {
+    const y = m[3] ? +m[3] : +m[4], mo = m[3] ? +m[2] : +m[5], d = m[3] ? +m[1] : +m[6];
+    const chk = new Date(Date.UTC(y, mo - 1, d, 12));
+    if (chk.getUTCFullYear() !== y || chk.getUTCMonth() !== mo - 1 || chk.getUTCDate() !== d) continue;
+    found.push({ at: m.index, end: m.index + m[0].length, t: chk.getTime() });
   }
+  const out = [];
+  const key = (t) => { const x = new Date(t); return `${x.getUTCFullYear()}${pad(x.getUTCMonth() + 1)}${pad(x.getUTCDate())}`; };
+  if (found.length === 2 && RANGE_SEP.test(s.slice(found[0].end, found[1].at)) && found[0].t <= found[1].t && (found[1].t - found[0].t) / 864e5 < MAX_RANGE_DAYS) {
+    for (let t = found[0].t; t <= found[1].t; t += 864e5) out.push(key(t));
+    return out;
+  }
+  for (const f of found) out.push(key(f.t));
+  return out;
+}
+
+// Set of the blocked dates ("YYYYMMDD") of the tab DateNoWorkshop: rows = parsed CSV (array of arrays). The tab has no
+// required header: every date found in any cell counts (headers and notes without a date are ignored).
+function blockedDates(rows) {
+  const out = new Set();
+  for (const r of rows || []) for (const c of r) for (const k of datesIn(c)) out.add(k);
   return out;
 }
 
@@ -92,4 +115,4 @@ function itemOf(s, booked) {
   };
 }
 
-module.exports = { PRICE_CENTS, SEATS_TOTAL, HORIZON_DAYS, SLOTS, KINDS, isStandardId, dateKey, romeToday, specialDates, sessions, itemOf };
+module.exports = { PRICE_CENTS, SEATS_TOTAL, HORIZON_DAYS, SLOTS, KINDS, isStandardId, dateKey, romeToday, datesIn, blockedDates, sessions, itemOf };

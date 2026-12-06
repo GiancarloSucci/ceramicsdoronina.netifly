@@ -250,7 +250,7 @@ test("per tab failure: fetch error -> that tab from the snapshot (tab null), the
   assert.equal(r.source, "snapshot");
   assert.equal(r.tabs.masterclass, null);
   assert.ok(r.tabs.vasi && r.tabs.certificati);
-  assert.deepEqual(r.items, JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(withoutStd(r.items), JSON.parse(JSON.stringify(snapshot)));
   const [[, o]] = events(cap, "catalogue_fetch_failed");
   assert.deepEqual([o.tab, o.host, o.reason, o.fallback], ["masterclass", "docs.google.com", "network", "snapshot"]);
   // only the failing tab's snapshot items are used: a price changed live in vasi is kept
