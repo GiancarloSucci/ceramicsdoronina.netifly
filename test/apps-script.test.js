@@ -123,7 +123,7 @@ test("marks vases and books seats in one call (v2 reply)", () => {
   const s = fresh();
   const r = script(s)({ secret: "S", session_id: "cs_1", ids: ["v3"], bookings: [{ id: "mc1", seats: 2 }, { id: "mc2", seats: 2 }, { id: "nope", seats: 1 }] });
   assert.deepEqual(r, {
-    ok: true, version: 11, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
+    ok: true, version: 12, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
     booked: [
       { id: "mc1", seats: 2, booked_after: 2, total: 8, overbooked: false, duplicate: false, calendar: SKIP }, // blank seats_booked = 0
       { id: "mc2", seats: 2, booked_after: 5, total: 4, overbooked: true, duplicate: false, calendar: SKIP }, // recorded anyway
@@ -161,7 +161,7 @@ test("blank seats_total (or no column) means unlimited: total null, never overbo
   const text = { ...fresh(), Masterclass: [["id", "seats_total", "seats_booked"], ["mc1", "many", 5]] };
   assert.deepEqual([script(text)({ secret: "S", session_id: "cs_3", ids: [], bookings: [{ id: "mc1", seats: 1 }] }).booked[0].total], [null], "non-numeric cell: unknown");
   const v = script(fresh())({ secret: "S", ids: ["v1"] });
-  assert.deepEqual(v, { ok: true, version: 11, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
+  assert.deepEqual(v, { ok: true, version: 12, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
 });
 
 test("limited seats_total above 8 and seats 20 work; seats up to 999 are valid, 1000 is rejected", () => {
@@ -396,7 +396,7 @@ test("calendar: no customer data in Ordini or in the reply", () => {
 
 test("doGet names the deployed contract version and nothing else (no secret, no sheet data)", () => {
   const r = script(fresh(), "TOPSECRET").get();
-  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 11 });
+  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 12 });
 });
 
 // ---- order log (contract v4): private tabs per kind in a SEPARATE spreadsheet, full customer record, four consents ----
@@ -681,4 +681,29 @@ test("oversold: a booking in the same session as a piece keeps working (the log 
   call({ secret: "S", session_id: "cs_1", ids: ["v1"], bookings: [{ id: "mc1", seats: 2 }] });
   const again = call({ secret: "S", session_id: "cs_1", ids: ["v1"], bookings: [{ id: "mc1", seats: 2 }] });
   assert.deepEqual([again.oversold, again.booked[0].duplicate, s.Masterclass[1][2]], [[], true, 2]);
+});
+
+test("standard workshops: the first booking of sh-/sw-YYYYMMDD adds its row (text date, 6 seats, 45 EUR), the next one adds up", () => {
+  const s = {
+    Vasi: [["id", "venduto"]],
+    Masterclass: [["id", "name_it", "name_en", "name_ru", "date", "time", "level", "seats_total", "seats_booked", "price_1", "img1"], ["mc1", "S", "S", "S", "12.12.2026", "11:00", "", 8, 0, 100, "a.jpg"]],
+  };
+  const call = script(s);
+  const r = call({ secret: "S", session_id: "cs_1", ids: [], bookings: [{ id: "sh-20261211", seats: 2 }, { id: "sw-20261212", seats: 1 }] });
+  assert.equal(r.booked.length, 2);
+  assert.deepEqual([r.booked[0].booked_after, r.booked[0].total], [2, 6]);
+  assert.deepEqual(s.Masterclass[2], ["sh-20261211", "Workshop di modellazione a mano", "Hand-building workshop", "Мастер-класс по ручной лепке", "11.12.2026", "18:00-20:15", "Beginner", 6, 2, 45, "handbuilding.jpg"]);
+  assert.deepEqual([s.Masterclass[3][0], s.Masterclass[3][5], s.Masterclass[3][10]], ["sw-20261212", "11:00-13:15", "wheel.jpg"]);
+  const again = call({ secret: "S", session_id: "cs_2", ids: [], bookings: [{ id: "sh-20261211", seats: 3 }] });
+  assert.deepEqual([again.booked[0].booked_after, again.booked[0].overbooked], [5, false]);
+  assert.equal(s.Masterclass.length, 4, "the row is created once");
+  const retry = call({ secret: "S", session_id: "cs_1", ids: [], bookings: [{ id: "sh-20261211", seats: 2 }] });
+  assert.equal(retry.booked[0].duplicate, true);
+});
+
+test("standard workshops: a weekday that is not Fri/Sat/Sun, an impossible date and other ids are not created", () => {
+  const s = { Vasi: [["id", "venduto"]], Masterclass: [["id", "seats_total", "seats_booked"]] };
+  const r = script(s)({ secret: "S", session_id: "cs_1", ids: [], bookings: [{ id: "sh-20261209", seats: 1 }, { id: "sh-20261331", seats: 1 }, { id: "sx-20261211", seats: 1 }] });
+  assert.deepEqual(r.booked, []);
+  assert.equal(s.Masterclass.length, 1);
 });

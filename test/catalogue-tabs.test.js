@@ -75,13 +75,16 @@ const quiet = async (fn) => {
 
 test.beforeEach(() => src._reset());
 
+// the standard workshop sessions (sh-/sw-, see _standard.js) are generated, not part of the bundled catalogue
+const withoutStd = (items) => Object.fromEntries(Object.entries(items).filter(([id]) => !/^s[hw]-\d{8}$/.test(id)));
+
 test("three tabs, real fixtures: derived items deep-equal the bundled catalogue.json (ids included)", async () => {
   const f = router(TAB_CSV);
   const r = await src.getCatalogue({ env, fetchImpl: f, soldList: [], now: clock() });
   assert.equal(r.source, "sheet");
   assert.deepEqual(r.sources, { vasi: "sheet", masterclass: "sheet", certificati: "sheet" });
-  assert.deepEqual(r.items, JSON.parse(JSON.stringify(snapshot)));
-  assert.deepEqual(Object.keys(r.items).sort(), Object.keys(snapshot).sort());
+  assert.deepEqual(withoutStd(r.items), JSON.parse(JSON.stringify(snapshot)));
+  assert.deepEqual(Object.keys(withoutStd(r.items)).sort(), Object.keys(snapshot).sort());
   assert.equal(f.calls.length, 3);
   for (const k of Object.keys(U)) {
     assert.deepEqual(r.tabs[k].headers, HEADERS[k]);
@@ -200,11 +203,11 @@ test("endpoint version 2: shape, sorted items, tabs, headers", async () => {
   assert.equal(r.headers["Cache-Control"], "public, max-age=60");
   assert.equal(r.headers["Access-Control-Allow-Origin"], "*");
   const body = JSON.parse(r.body);
-  assert.deepEqual(Object.keys(body), ["version", "source", "sources", "items", "tabs"]);
+  assert.deepEqual(Object.keys(body), ["version", "source", "sources", "items", "tabs", "standard"]);
   assert.equal(body.version, 2);
   assert.equal(body.source, "sheet");
   assert.deepEqual(body.sources, { vasi: "sheet", masterclass: "sheet", certificati: "sheet" });
-  assert.deepEqual(body.items.map((i) => i.id), Object.keys(snapshot).sort());
+  assert.deepEqual(body.items.map((i) => i.id).filter((id) => !/^s[hw]-\d{8}$/.test(id)), Object.keys(snapshot).sort());
   const BASE = ["id", "image", "maxQty", "name_en", "name_it", "name_ru", "priceCents", "sold", "type"];
   for (const it of body.items) {
     const mc = it.image.startsWith("images/masterclass/");
@@ -272,7 +275,7 @@ test("per tab: HTTP error, invalid tab (zero valid rows, >50% invalid), oversize
     const [r] = await quiet(() => src.getCatalogue({ env, fetchImpl: router({ ...TAB_CSV, vasi }), soldList: [], now: clock(), timeoutMs: 20 }));
     assert.deepEqual(r.sources, { vasi: "snapshot", masterclass: "sheet", certificati: "sheet" }, name);
     assert.equal(r.tabs.vasi, null, name);
-    assert.deepEqual(Object.keys(r.items).sort(), Object.keys(snapshot).sort(), name);
+    assert.deepEqual(Object.keys(withoutStd(r.items)).sort(), Object.keys(snapshot).sort(), name);
   }
 });
 

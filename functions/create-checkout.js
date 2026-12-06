@@ -229,7 +229,13 @@ function validateBody(body, catalogue = {}, soldList = [], holds = {}) {
 }
 
 function productName(p, locale, suffix = "") {
-  return String(p["name_" + locale] || p.name_it || p.name || "Item").slice(0, 120 - suffix.length) + suffix;
+  // standard workshop session: the date and start time go in the name ("... - 11.12.2026 18:00"), the receipt must say when
+  let when = "";
+  if (p.standard && /^\d{4}-\d{2}-\d{2}$/.test(p.standard.date)) {
+    const [y, m, d] = p.standard.date.split("-");
+    when = ` - ${d}.${m}.${y} ${String(p.standard.time || "").slice(0, 5)}`;
+  }
+  return String(p["name_" + locale] || p.name_it || p.name || "Item").slice(0, 120 - suffix.length - when.length) + when + suffix;
 }
 
 // " (2 persone)" / " (1 person)" / " (5 человек)" for the Stripe product name of a masterclass booking.

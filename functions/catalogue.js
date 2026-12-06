@@ -10,6 +10,8 @@
 // sizes of tiersCents are bookable) and, when linear, linearCents; maxQty is then the largest bookable group. Masterclass rows
 // (seat schema) carry the effective seats_booked (sheet + paid bookings the CSV does not show yet)
 // and one COMPUTED field, seats_free ("" = unlimited; the only field not taken from the sheet).
+// standard: bookable sessions of the standard workshops (hand-building "sh-YYYYMMDD", pottery wheel "sw-YYYYMMDD"; see
+// _standard.js): [{id,kind,date:"YYYY-MM-DD",time,priceCents,seatsTotal,seatsFree}]; their items are in `items` too.
 // tabs hold the whitelisted display columns of the sheet tabs (never shopify_variant_id or notes);
 // null (tab served from the snapshot) tells the site to use its own ODS files.
 // Same data create-checkout charges from (see _catalogue-source.js), so the shop page
@@ -38,7 +40,7 @@ function makeHandler({ env = process.env, getCatalogue = defaultGetCatalogue, fe
       return json(405, { error: "method_not_allowed" }, { Allow: "GET,OPTIONS" });
     }
     try {
-      const { items, source, sources, tabs } = await getCatalogue({ fetchImpl, now, env });
+      const { items, source, sources, tabs, standard } = await getCatalogue({ fetchImpl, now, env });
       // Explicit allowlist of fields: nothing else can ever leak through this endpoint.
       const list = Object.keys(items)
         .sort()
@@ -50,7 +52,7 @@ function makeHandler({ env = process.env, getCatalogue = defaultGetCatalogue, fe
           return o;
         });
       const same = (v) => ({ vasi: v, masterclass: v, certificati: v });
-      const body = { version: 2, source, sources: sources || same(source), items: list, tabs: tabs || same(null) };
+      const body = { version: 2, source, sources: sources || same(source), items: list, tabs: tabs || same(null), standard: Array.isArray(standard) ? standard : [] };
       return json(200, body, { "Cache-Control": "public, max-age=60" });
     } catch (err) {
       console.error(JSON.stringify({ event: "unexpected_error", request_id: requestId, name: err && err.name, message: safeText(err && err.message, 200) }));

@@ -35,6 +35,7 @@ const WRITE_RETRIES = 2;
 const WRITE_BACKOFF_MS = 250;
 
 const { MAX_PERSONS, maxLinearPersons } = require("./_shared.js");
+const standard = require("./_standard.js");
 
 const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const MAX_PRICE_CENTS = 10000 * 100;
@@ -514,6 +515,7 @@ function publicItem(p, sold, localBooked = 0) {
   }
   Object.assign(o, { tiersCents: p.tiersCents.slice(), seatsTotal: p.seatsTotal, seatsBooked, seatsFree, pricing: p.pricing });
   if (p.pricing === "linear") o.linearCents = p.linearCents;
+  if (p.standard) o.standard = p.standard; // standard workshop session {date, time}: internal (names the Stripe line), never exposed
   return o;
 }
 
@@ -595,7 +597,8 @@ async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
       tabs[key] = null; // the site falls back to its own ODS files
       return;
     }
-    const rows = l.data.rows.filter((r) => taken.has(r.id)).map((r) => {
+    // rows of the standard sessions (sh-/sw-, written by the Apps Script) only hold the seats booked: never shown as cards
+    const rows = l.data.rows.filter((r) => taken.has(r.id) && !(key === "masterclass" && standard.isStandardId(r.id))).map((r) => {
       const row = { ...r.row };
       // effective sold state (sheet OR sold.json OR marked locally), so the site needs no other logic
       if (key === "vasi") row.venduto = items[r.id].sold ? "si" : String(row.venduto || "").trim() ? row.venduto : "no";
@@ -609,7 +612,26 @@ async function getTabbed(env, fetchImpl, nowMs, timeoutMs, soldList) {
     tabs[key] = { headers: l.data.headers.slice(), rows };
   });
   const source = Object.values(sources).reduce((w, s) => (RANK[s] > RANK[w] ? s : w), "sheet");
-  return { items, source, sources, tabs };
+  return { items, source, sources, tabs, standard: standardSessions(items, loaded[TAB_KEYS.indexOf("masterclass")], booked, nowMs) };
+}
+
+// Standard workshops (see _standard.js): added to `items` as bookable sessions (so create-checkout charges them like any
+// masterclass) and returned as a list for the site. Only when the Masterclass tab was read from the sheet (fresh or stale):
+// the special dates that block the standard ones are unknown otherwise. Sheet rows with a standard id (written by the
+// Apps Script at the first booking) only contribute their seats_booked; the ones that are no longer offered are removed.
+function standardSessions(items, mcLoad, localBooked, nowMs) {
+  for (const id of Object.keys(items)) if (standard.isStandardId(id)) delete items[id];
+  if (!mcLoad) return [];
+  const blocked = standard.specialDates(mcLoad.data.rows);
+  const list = [];
+  for (const s of standard.sessions(nowMs, blocked)) {
+    const raw = mcLoad.data.items[s.id];
+    const item = publicItem(standard.itemOf(s, raw ? raw.seatsBooked : 0), false, localBooked.get(s.id) || 0);
+    if (Object.prototype.hasOwnProperty.call(items, s.id)) continue; // an id of another tab: never shadowed
+    items[s.id] = item;
+    list.push({ id: s.id, kind: s.kind, date: s.date, time: s.time, priceCents: item.priceCents, seatsTotal: item.seatsTotal, seatsFree: item.seatsFree });
+  }
+  return list;
 }
 
 // Returns {items: {id: {type,name_it,name_en,name_ru,priceCents,image,maxQty,sold[,tiersCents,
