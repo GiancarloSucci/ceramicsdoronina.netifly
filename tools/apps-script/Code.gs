@@ -81,7 +81,7 @@ var PHONE_COL = 6; // 1-based column of telefono: plain-text format so a leading
 var ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_ITEMS = 30; // cap on ids and on bookings per call
 var MAX_SEATS = 999; // persons in ONE booking (1..999; linear pricing is not limited to 20)
-var VERSION = 13; // Version
+var VERSION = 14; // Version
 
 function doPost(e) {
   var body;
@@ -610,7 +610,8 @@ function createEvent_(disp, rowIdx, b, sessionId, customer) {
 // recipient, from, wishes, email (buyer), persons, locale, valid_until, pdf_base64}]. For each NEW number (a Stripe retry finds it
 // already there and sends nothing again) the script: saves the PDF in a private Drive folder, writes a row in the tab Certificati_Emessi
 // of the private orders file (state 'pagato') and sends the e-mails: the buyer gets the confirmation (electronic: with the PDF attached;
-// printed: with the pickup address) and the owner gets the notification (printed: with the PDF attached to print).
+// printed: with the pickup address) and the owner gets the notification (printed: with the PDF attached to print). The row is written
+// with email_inviata = 'in coda' and processCertificateQueue (time trigger, every minute) sends the mails, so doPost stays fast.
 // Reply: [{number, status: 'issued'|'exists'|'failed', email: 'sent'|'failed:...', pdf: 'saved'|'missing'}].
 var CERT_TAB = 'Certificati_Emessi';
 var CERT_HEADERS = ['numero', 'data_ora', 'session_id', 'stato', 'formato', 'destinatario', 'mittente', 'dedica', 'persone', 'email_acquirente',
@@ -730,7 +731,7 @@ function issueCertificates_(sessionId, list, customer) {
     var c = cleanCert_(raw);
     if (!c) { results.push({ status: 'failed', reason: 'bad_certificate' }); return; }
     if (numbers.indexOf(c.number) >= 0) { results.push({ number: c.number, status: 'exists' }); return; }
-    var res = { number: c.number, status: 'issued', pdf: c.pdf ? 'saved' : 'missing', email: 'sent' };
+    var res = { number: c.number, status: 'issued', pdf: c.pdf ? 'saved' : 'missing' };
     var blob = null, link = '';
     if (c.pdf) {
       try {
@@ -739,29 +740,59 @@ function issueCertificates_(sessionId, list, customer) {
       } catch (err) { res.pdf = 'failed'; }
     }
     sh.appendRow([c.number, new Date().toISOString(), String(sessionId || ''), CERT_STATES[0], c.format === 'printed' ? 'stampata' : 'elettronica',
-      safeText_(c.recipient), safeText_(c.from), safeText_(c.wishes), c.persons, safeText_(c.email), c.id, c.valid_until, c.locale, link, '', blob ? '' : 'PDF mancante: generarlo a mano', safeText_(c.recipient_email)]);
+      safeText_(c.recipient), safeText_(c.from), safeText_(c.wishes), c.persons, safeText_(c.email), c.id, c.valid_until, c.locale, link, 'in coda', blob ? '' : 'PDF mancante: generarlo a mano', safeText_(c.recipient_email)]);
     numbers.push(c.number);
-    var row = sh.getLastRow();
-    try {
-      if (c.format === 'printed') {
-        sendCertMail_(c, 'P', null);
-        GmailApp.sendEmail(ownerEmail_(), 'Da stampare: carta regalo ' + c.number + ' per ' + c.recipient,
-          'Carta regalo stampata da preparare.\nNumero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nDa parte di: ' + c.from + '\nDedica: ' + c.wishes +
-          '\nCliente: ' + c.email + '\nValida fino al: ' + c.valid_until + '\nPDF: ' + (link || 'mancante'), blob ? { attachments: [blob], name: 'Ceramics Doronina' } : { name: 'Ceramics Doronina' });
-      } else {
-        if (!blob) throw new Error('pdf_missing');
-        sendCertMail_(c, 'E', blob);
-        if (c.recipient_email) sendCertMail_(c, 'G', blob, c.recipient_email); // the recipient gets the gift card too
-        GmailApp.sendEmail(ownerEmail_(), 'Venduta carta regalo elettronica ' + c.number, 'Numero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nCliente: ' + c.email + '\nPDF: ' + link, { name: 'Ceramics Doronina' });
-      }
-      sh.getRange(row, 15).setValue('si');
-    } catch (err) {
-      res.email = 'failed:' + String(err && err.message || err).slice(0, 60);
-      sh.getRange(row, 15).setValue('NO: ' + res.email);
-    }
+    res.email = 'queued'; // the e-mails go out within a minute (processCertificateQueue), so this call stays fast
     results.push(res);
   });
   return results;
+}
+
+// Sends the e-mails of the rows marked 'in coda' (column email_inviata). Run every minute by a time trigger (installed by authorize()),
+// so the web app answers the Netlify webhook quickly. A row is marked 'si' when its mails went out, 'NO: <reason>' otherwise.
+function processCertificateQueue() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return;
+  try {
+    var sh = certTab_(ordersSpreadsheet_(true));
+    var data = sh.getDataRange().getValues();
+    for (var i = 1; i < data.length; i++) {
+      if (String(data[i][14]) !== 'in coda') continue;
+      var rec = {};
+      CERT_HEADERS.forEach(function (h, k) { rec[h] = data[i][k]; });
+      var c = certFromRec_(rec);
+      var printed = rec.formato === 'stampata';
+      var blob = null;
+      var m = String(rec.link_pdf).match(/[-\w]{25,}/);
+      try {
+        if (m) blob = DriveApp.getFileById(m[0]).getBlob();
+        if (printed) {
+          sendCertMail_(c, 'P', null);
+          GmailApp.sendEmail(ownerEmail_(), 'Da stampare: carta regalo ' + c.number + ' per ' + c.recipient,
+            'Carta regalo stampata da preparare.\nNumero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nDa parte di: ' + c.from + '\nDedica: ' + c.wishes +
+            '\nCliente: ' + c.email + '\nValida fino al: ' + c.valid_until + '\nPDF: ' + (rec.link_pdf || 'mancante'), blob ? { attachments: [blob], name: 'Ceramics Doronina' } : { name: 'Ceramics Doronina' });
+        } else {
+          if (!blob) throw new Error('pdf_missing');
+          sendCertMail_(c, 'E', blob);
+          if (c.recipient_email) sendCertMail_(c, 'G', blob, c.recipient_email); // the recipient gets the gift card too
+          GmailApp.sendEmail(ownerEmail_(), 'Venduta carta regalo elettronica ' + c.number, 'Numero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nCliente: ' + c.email + '\nPDF: ' + rec.link_pdf, { name: 'Ceramics Doronina' });
+        }
+        sh.getRange(i + 1, 15).setValue('si');
+      } catch (err) {
+        sh.getRange(i + 1, 15).setValue('NO: ' + String(err && err.message || err).slice(0, 60));
+      }
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// One time trigger, every minute, for processCertificateQueue (replaces an older one).
+function installCertificateTrigger_() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'processCertificateQueue') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('processCertificateQueue').timeBased().everyMinutes(1).create();
 }
 
 // ── Menu 'Certificati' in the catalogue sheet: check, resend, 'ready for pickup', mark as used ──
@@ -800,7 +831,7 @@ function findCert_(number) {
 
 function certFromRec_(rec) {
   return { number: rec.numero, id: rec.item_id, recipient: rec.destinatario, from: rec.mittente, wishes: rec.dedica, email: rec.email_acquirente,
-    persons: rec.persone, locale: LOCALES.indexOf(rec.lingua) >= 0 ? rec.lingua : 'it', valid_until: String(rec.valido_fino) };
+    persons: rec.persone, locale: LOCALES.indexOf(rec.lingua) >= 0 ? rec.lingua : 'it', valid_until: String(rec.valido_fino), recipient_email: String(rec.email_destinatario || '') };
 }
 
 function menuVerifyCert() {
@@ -872,6 +903,7 @@ function authorize() {
     certTab_(target); // v13: the tab Certificati_Emessi
     DriveApp.getRootFolder(); // asks for the Drive permission (PDF folder) ...
     GmailApp.getAliases(); // ... and the Gmail one (certificate e-mails)
+    installCertificateTrigger_(); // sends the queued certificate e-mails every minute (asks for the trigger permission)
   } catch (err) {
     Logger.log('Certificates setup incomplete: ' + err);
   }

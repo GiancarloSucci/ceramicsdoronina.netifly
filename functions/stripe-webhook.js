@@ -40,6 +40,7 @@ const NOTE_MAX = 500;
 const NOTIFY_TIMEOUT_MS = 5000;
 // Netlify sync functions stop at 10 s: marking (3 attempts x 5 s worst case) must not starve the owner notification.
 const MARK_DEADLINE_MS = 4000;
+const CERT_DEADLINE_MS = 9000; // a call that carries gift card PDFs
 const ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const MAX_ORDER_LINES = 50;
 
@@ -303,6 +304,7 @@ function makeHandler({
       let sheetOutcome; // shown in Stripe's delivery log: ok | nothing_to_record | failed:<reason>
       let calendarOutcome = "none"; // ok | partial | none (nothing to book, or no customer email)
       let scriptVersion; // contract version the deployed Apps Script answered with (1 = no version field, an old script)
+      let certsOutcome; // per certificate: <status>/<email>/<pdf> as the script answered, shown in Stripe's delivery log
       let ordersOutcome = "none"; // ok | partial | none (nothing to log, or not configured) | failed:<code>
       const oversold = []; // unique pieces someone else had already bought (ids only), shown in Stripe's delivery log
       const calendarIssues = []; // "<id>:<reason>" per booking without an event, shown in Stripe's delivery log (ids and fixed reasons only)
@@ -366,12 +368,16 @@ function makeHandler({
           if (hasWork) localEffects();
           let timer;
           const deadline = new Promise((resolve) => {
-            timer = setTimeout(() => resolve({ ok: false, reason: "deadline" }), MARK_DEADLINE_MS);
+            timer = setTimeout(() => resolve({ ok: false, reason: "deadline" }), certificates.length ? CERT_DEADLINE_MS : MARK_DEADLINE_MS);
           });
           const r = await Promise.race([markSold(pieces, { fetchImpl, env, bookings, sessionId: sess.id, customer, order: order.order, consent: buildConsent(sess), certificates }), deadline]).finally(() => clearTimeout(timer));
           if (r && r.ok) {
             if (hasWork) sheetOutcome = "ok";
             scriptVersion = r.version;
+            if (certificates.length) {
+              if (!r.certificates || !(r.version >= 14)) { certsOutcome = ["script_outdated"]; lines.push("ACTION: the Apps Script is older than version 14: the gift card PDFs and e-mails may NOT have been sent"); }
+              else certsOutcome = r.certificates.map((c) => [c.number, c.status || c.reason || "?", c.email, c.pdf].filter(Boolean).join("/"));
+            }
             if (hasOrder) {
               const o = r.orders;
               if (!o) lines.push(ordersAction("script_outdated"));
@@ -463,7 +469,7 @@ function makeHandler({
       const delivered = await notify(summary, env, undefined, requestId);
       if (env.OWNER_NOTIFY_WEBHOOK_URL && delivered === false) logNotConfigured(); // invalid URL: nothing was sent
       log("info", { event: "order_completed", event_type: stripeEvent.type, kind, event_id: stripeEvent.id, session_id: session.id, item_ids: itemIds, amount_total: session.amount_total, payment_status: session.payment_status });
-      return res(200, sheetOutcome ? { received: true, sheet: sheetOutcome, calendar: calendarOutcome, orders: ordersOutcome, ...(scriptVersion ? { script_version: scriptVersion } : {}), ...(calendarIssues.length ? { calendar_issues: calendarIssues } : {}), ...(oversold.length ? { oversold } : {}) } : { received: true });
+      return res(200, sheetOutcome ? { received: true, sheet: sheetOutcome, calendar: calendarOutcome, orders: ordersOutcome, ...(scriptVersion ? { script_version: scriptVersion } : {}), ...(certsOutcome ? { certificates: certsOutcome } : {}), ...(calendarIssues.length ? { calendar_issues: calendarIssues } : {}), ...(oversold.length ? { oversold } : {}) } : { received: true });
     } catch (err) {
       const out = { event: "webhook_processing_failed", event_id: stripeEvent.id, session_id: session.id, name: err && err.name };
       if (err && err.name === "NotifyFetchError") out.code = err.code; // never the URL

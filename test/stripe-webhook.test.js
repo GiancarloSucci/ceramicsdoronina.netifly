@@ -458,3 +458,29 @@ test("a just-marked piece is sold immediately in the catalogue source, even if t
     catSrc._reset();
   }
 });
+
+// ---- personalised gift cards: number + PDF go to the script; the outcome shows in Stripe's delivery log ----
+test("gift card order: the webhook builds number + PDF, sends them to the script and reports the outcome", async () => {
+  let sent;
+  const md = { item_ids: "gc-50", gc_1_id: "gc-50", gc_1_fmt: "electronic", gc_1_to: "Мария", gc_1_from: "Anna", gc_1_wish: "Auguri", gc_1_mail: "maria@example.com" };
+  const s = sess("gc-50", { metadata: md, customer_details: { email: "buyer@example.com", name: "Buyer" }, created: 1796548146 });
+  const { r } = await run("checkout.session.completed", s, {
+    markSold: async (ids, o) => { sent = o.certificates; return { ok: true, marked: [], version: 14, orders: { status: "ok", rows: 1 }, certificates: [{ number: o.certificates[0].number, status: "issued", email: "sent", pdf: "saved" }] }; },
+  });
+  assert.equal(r.statusCode, 200);
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].number, /^CD-[A-Z0-9]{6}$/);
+  assert.deepEqual([sent[0].email, sent[0].recipient_email, sent[0].recipient, sent[0].format], ["buyer@example.com", "maria@example.com", "Мария", "electronic"]);
+  assert.match(Buffer.from(sent[0].pdf_base64, "base64").subarray(0, 5).toString(), /^%PDF-/);
+  const body = JSON.parse(r.body);
+  assert.match(body.certificates[0], /^CD-[A-Z0-9]{6}\/issued\/sent\/saved$/);
+});
+
+test("gift card order with an older script (no certificates in the reply) is reported as script_outdated", async () => {
+  const md = { item_ids: "gc-50", gc_1_id: "gc-50", gc_1_fmt: "printed", gc_1_to: "Maria" };
+  const { r, sent } = await run("checkout.session.completed", sess("gc-50", { metadata: md, customer_details: { email: "b@example.com" } }), {
+    markSold: async () => ({ ok: true, marked: [], version: 12, orders: { status: "ok", rows: 1 }, certificates: null }),
+  });
+  assert.deepEqual(JSON.parse(r.body).certificates, ["script_outdated"]);
+  assert.ok(sent.some((t) => t.includes("older than version 14")));
+});

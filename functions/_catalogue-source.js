@@ -30,6 +30,7 @@ const STALE_MAX_MS = 24 * 60 * 60 * 1000;
 const FAIL_BACKOFF_MS = 15 * 1000; // after a failed fetch, do not hammer the sheet
 const LOCAL_SOLD_TTL_MS = 15 * 60 * 1000; // Google's CSV publish lags a few minutes
 const FETCH_TIMEOUT_MS = 5000;
+const CERT_FETCH_TIMEOUT_MS = 8000; // POST with certificates (PDF upload, Drive, sheet)
 const MAX_CSV_BYTES = 256 * 1024;
 const WRITE_RETRIES = 2;
 const WRITE_BACKOFF_MS = 250;
@@ -723,7 +724,7 @@ async function postOnce(url, payload, fetchImpl, timeoutMs, v2) {
       // An ok reply that does not name the Vasi tab (or, with bookings, is not version 2) comes from an old, not yet redeployed script.
       if (body && body.ok === true) {
         if (body.sheet !== SHEET_NAME || (v2 && !(typeof body.version === "number" && body.version >= 2))) return { ok: false, reason: "script_outdated", retry: false };
-        return { ok: true, marked: Array.isArray(body.marked) ? body.marked : [], oversold: Array.isArray(body.oversold) ? body.oversold.filter((x) => typeof x === "string" && ID_RE.test(x)) : [], booked: cleanBooked(body.booked), version: typeof body.version === "number" ? body.version : 1, orders: cleanOrders(body.orders) };
+        return { ok: true, marked: Array.isArray(body.marked) ? body.marked : [], oversold: Array.isArray(body.oversold) ? body.oversold.filter((x) => typeof x === "string" && ID_RE.test(x)) : [], booked: cleanBooked(body.booked), version: typeof body.version === "number" ? body.version : 1, orders: cleanOrders(body.orders), certificates: cleanCertReply(body.certificates) };
       }
       if (body && typeof body.error === "string" && /^[a-z_]{1,30}$/.test(body.error)) return { ok: false, reason: body.error, retry: false };
       return { ok: false, reason: res.ok ? "rejected" : "http_" + res.status, retry: !res.ok && res.status >= 500 };
@@ -731,6 +732,13 @@ async function postOnce(url, payload, fetchImpl, timeoutMs, v2) {
   } catch (err) {
     return { ok: false, reason: failureReason(err), retry: true };
   }
+}
+
+// Certificate outcomes of the script (v13): fixed words and the number only, never names or e-mails. null = no answer (older script).
+function cleanCertReply(list) {
+  if (!Array.isArray(list)) return null;
+  const word = (v) => (typeof v === "string" && /^[a-z_:0-9]{1,60}$/.test(v) ? v : undefined);
+  return list.slice(0, 3).map((c) => ({ number: typeof c.number === "string" && /^CD-[A-Z0-9]{6}$/.test(c.number) ? c.number : undefined, status: word(c && c.status), reason: word(c && c.reason), pdf: word(c && c.pdf), email: word(c && c.email) }));
 }
 
 // Keeps only well-formed entries of the script's `booked` reply.
@@ -873,7 +881,7 @@ async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, 
     if (cust) body.customer = cust;
     body.order = cleanedOrder;
     body.consent = cleanConsent(consent);
-    // contract v13: personalised gift cards with the generated PDF (base64) for the script to store and e-mail
+    // contract v14: personalised gift cards with the generated PDF (base64) for the script to store and e-mail
     if (Array.isArray(certificates) && certificates.length) body.certificates = cleanCertificates(certificates);
   } else {
     body = book.length ? { secret, session_id: String(sessionId || ""), ids: [...ids], bookings: book } : { secret, ids: [...ids] };
@@ -881,14 +889,19 @@ async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, 
   }
   const payload = JSON.stringify(body);
   let last = { ok: false, reason: "network" };
-  for (let attempt = 0; attempt <= WRITE_RETRIES; attempt++) {
-    last = await postOnce(chk.url, payload, fetchImpl, timeoutMs, book.length > 0);
+  // a call with certificates is one slower, idempotent POST (the script stores the PDF and queues the e-mails): no retries, longer timeout
+  const withCerts = Boolean(body.certificates && body.certificates.length);
+  const retries = withCerts ? 0 : WRITE_RETRIES;
+  const tmo = withCerts ? Math.max(timeoutMs, CERT_FETCH_TIMEOUT_MS) : timeoutMs;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    last = await postOnce(chk.url, payload, fetchImpl, tmo, book.length > 0);
     if (last.ok || !last.retry) break;
-    if (attempt < WRITE_RETRIES) await sleep(WRITE_BACKOFF_MS * (attempt + 1));
+    if (attempt < retries) await sleep(WRITE_BACKOFF_MS * (attempt + 1));
   }
   if (!last.ok) return { ok: false, reason: last.reason };
   const res = book.length ? { ok: true, marked: last.marked, booked: last.booked, version: last.version } : { ok: true, marked: last.marked, version: last.version };
   if (last.oversold && last.oversold.length) res.oversold = last.oversold; // ids that were already sold when this session marked them (script v11)
+  if (cleanedOrder && body.certificates) res.certificates = last.certificates; // null = the script is older than version 13
   if (cleanedOrder) res.orders = last.orders; // null = the script did not answer `orders` (older than version 9)
   return res;
 }
