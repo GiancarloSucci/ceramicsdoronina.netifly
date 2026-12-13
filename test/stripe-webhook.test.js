@@ -465,7 +465,7 @@ test("gift card order: the webhook builds number + PDF, sends them to the script
   const md = { item_ids: "gc-50", gc_1_id: "gc-50", gc_1_fmt: "electronic", gc_1_to: "Мария", gc_1_from: "Anna", gc_1_wish: "Auguri", gc_1_mail: "maria@example.com" };
   const s = sess("gc-50", { metadata: md, customer_details: { email: "buyer@example.com", name: "Buyer" }, created: 1796548146 });
   const { r } = await run("checkout.session.completed", s, {
-    markSold: async (ids, o) => { sent = o.certificates; return { ok: true, marked: [], version: 14, orders: { status: "ok", rows: 1 }, certificates: [{ number: o.certificates[0].number, status: "issued", email: "sent", pdf: "saved" }] }; },
+    markSold: async (ids, o) => { sent = o.certificates; return { ok: true, marked: [], version: 15, orders: { status: "ok", rows: 1 }, certificates: [{ number: o.certificates[0].number, status: "issued", email: "sent", pdf: "saved" }] }; },
   });
   assert.equal(r.statusCode, 200);
   assert.equal(sent.length, 1);

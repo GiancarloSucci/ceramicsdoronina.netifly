@@ -81,7 +81,7 @@ var PHONE_COL = 6; // 1-based column of telefono: plain-text format so a leading
 var ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_ITEMS = 30; // cap on ids and on bookings per call
 var MAX_SEATS = 999; // persons in ONE booking (1..999; linear pricing is not limited to 20)
-var VERSION = 14; // Version
+var VERSION = 15; // Version
 
 function doPost(e) {
   var body;
@@ -92,6 +92,8 @@ function doPost(e) {
   }
   var secret = PropertiesService.getScriptProperties().getProperty('SECRET');
   if (!secret || !body || body.secret !== secret) return out_({ ok: false, error: 'forbidden' });
+  if (body.action === 'admin_allowlist') return out_({ ok: true, version: VERSION, allow: adminAllowlist_() });
+  if (body.action === 'admin_orders') return out_({ ok: true, version: VERSION, orders: adminOrders_() });
   var ids = body.ids === undefined ? [] : body.ids;
   if (!Array.isArray(ids) || ids.length > MAX_ITEMS || !ids.every(validId_)) return out_({ ok: false, error: 'bad_ids' });
   var bookings = body.bookings === undefined ? [] : body.bookings;
@@ -884,6 +886,73 @@ function menuReadyCert() {
 function menuOpenCerts() {
   var url = certTab_(ordersSpreadsheet_(false)).getParent().getUrl();
   SpreadsheetApp.getUi().alert('Elenco certificati (foglio Certificati_Emessi):\n' + url);
+}
+
+// ───────────────────────── ADMIN AREA (read-only calls for the Netlify admin function) ─────────────────────────
+// admin_allowlist: the active rows of the tab Admin (private orders file; created with the first admins on first use): [{email, role}].
+// admin_orders: the latest rows of the order tabs and of Certificati_Emessi, only the columns the dashboard shows.
+var ADMIN_TAB = 'Admin';
+var ADMIN_HEADERS = ['email', 'nome', 'ruolo', 'attivo'];
+var ADMIN_SEED = [
+  ['ceramicsdoronina@gmail.com', 'Ceramics Doronina', 'admin', 'si'],
+  ['ceramistdoronina@gmail.com', 'Ceramist Doronina', 'admin', 'si'],
+  ['annadoronina2805@gmail.com', 'Anna Doronina', 'admin', 'si'],
+  ['giancarlo.succi@gmail.com', 'Giancarlo Succi', 'admin', 'si'],
+  ['giancarlo@giancarlosucci.com', 'Giancarlo Succi', 'admin', 'si']
+];
+var ADMIN_ORDER_COLS = ['data_ora', 'session_id', 'tipo', 'nome', 'email', 'item_id', 'prodotto', 'quantita', 'persone', 'importo_riga', 'valuta', 'totale_ordine', 'lingua'];
+var ADMIN_CERT_COLS = ['numero', 'data_ora', 'stato', 'formato', 'destinatario', 'mittente', 'persone', 'email_acquirente', 'email_destinatario', 'valido_fino', 'email_inviata', 'link_pdf'];
+var ADMIN_MAX_ROWS = 200;
+
+function adminTab_(target) {
+  var sh = target.getSheetByName(ADMIN_TAB);
+  if (!sh) {
+    sh = target.insertSheet(ADMIN_TAB);
+    sh.getRange(1, 1, 1 + ADMIN_SEED.length, ADMIN_HEADERS.length).setValues([ADMIN_HEADERS].concat(ADMIN_SEED));
+    sh.getRange(1, 1, 1, ADMIN_HEADERS.length).setFontWeight('bold');
+    sh.setFrozenRows(1);
+  }
+  return sh;
+}
+
+function adminAllowlist_() {
+  var data = adminTab_(ordersSpreadsheet_(false)).getDataRange().getValues();
+  var head = data.length ? data[0].map(String) : [];
+  var iE = head.indexOf('email'), iR = head.indexOf('ruolo'), iA = head.indexOf('attivo');
+  var out = [];
+  for (var i = 1; i < data.length; i++) {
+    var email = String(data[i][iE] || '').trim().toLowerCase();
+    var role = String(data[i][iR] || '').trim().toLowerCase();
+    var active = String(data[i][iA] || '').trim().toLowerCase();
+    if (EMAIL_RE.test(email) && (role === 'admin' || role === 'viewer') && (active === 'si' || active === 'sì' || active === 'yes' || active === 'true')) out.push({ email: email, role: role });
+  }
+  return out;
+}
+
+function adminRows_(sh, cols) {
+  if (!sh) return [];
+  var data = sh.getDataRange().getValues();
+  if (data.length < 2) return [];
+  var head = data[0].map(String);
+  var idx = cols.map(function (c) { return head.indexOf(c); });
+  var rows = [];
+  for (var i = data.length - 1; i >= 1 && rows.length < ADMIN_MAX_ROWS; i--) {
+    var o = {};
+    cols.forEach(function (c, k) {
+      var v = idx[k] < 0 ? '' : data[i][idx[k]];
+      o[c] = v instanceof Date ? v.toISOString() : String(v === null || v === undefined ? '' : v).slice(0, 300);
+    });
+    rows.push(o);
+  }
+  return rows; // newest first
+}
+
+function adminOrders_() {
+  var target = ordersSpreadsheet_(false);
+  var out = { vasi: [], masterclass: [], certificati: [], emessi: [] };
+  Object.keys(ORDER_TABS).forEach(function (kind) { out[kind] = adminRows_(target.getSheetByName(ORDER_TABS[kind]), ADMIN_ORDER_COLS); });
+  out.emessi = adminRows_(target.getSheetByName(CERT_TAB), ADMIN_CERT_COLS);
+  return out;
 }
 
 function doGet() {

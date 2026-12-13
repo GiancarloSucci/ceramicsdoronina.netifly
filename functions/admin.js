@@ -1,0 +1,121 @@
+"use strict";
+// Admin area API (step 1: sign-in and read-only dashboard).
+//   POST ?action=login   {credential: <Google ID token>}  -> {token, user:{email,name,role}, expiresAt}
+//   GET  ?action=data    Authorization: Bearer <token>    -> {user, offers:{vasi,masterclass,certificati}, orders:{...}}
+// The browser keeps the token in sessionStorage and sends it as a Bearer header (the site and the functions are on different
+// domains, so cookies would be third-party cookies, which Safari blocks). Every data call re-reads the allowlist, so removing an
+// address in the sheet (tab Admin) ends that person's access at once. CORS: only ALLOWED_ORIGINS.
+const crypto = require("crypto");
+const admin = require("./_admin.js");
+const { getCatalogue: defaultGetCatalogue } = require("./_catalogue-source.js");
+const { isOriginAllowed, parseAllowedOrigins } = require("./create-checkout.js");
+const { safeText } = require("./_shared.js");
+
+const ALLOWLIST_TTL_MS = 60 * 1000;
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX = 12; // attempts per client per window (best effort: memory of this function instance)
+const SCRIPT_TIMEOUT_MS = 9000;
+
+let allowCache = { at: 0, list: null };
+const attempts = new Map();
+function _reset() { allowCache = { at: 0, list: null }; attempts.clear(); admin._resetCerts(); }
+
+async function callScript(env, fetchImpl, payload) {
+  const url = env.CATALOGUE_WRITE_URL;
+  const secret = env.CATALOGUE_WRITE_SECRET;
+  if (!url || !secret || !/^https:\/\/script\.google\.com\//.test(url)) throw new Error("script_not_configured");
+  const res = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ secret, ...payload }),
+    redirect: "follow",
+    signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS),
+  });
+  const body = JSON.parse(await res.text());
+  if (!body || body.ok !== true || typeof body.version !== "number" || body.version < 15) throw new Error("script_outdated");
+  return body;
+}
+
+async function sheetAllowlist(env, fetchImpl, now) {
+  if (allowCache.list && now - allowCache.at < ALLOWLIST_TTL_MS) return allowCache.list;
+  try {
+    const body = await callScript(env, fetchImpl, { action: "admin_allowlist" });
+    allowCache = { at: now, list: Array.isArray(body.allow) ? body.allow : [] };
+    return allowCache.list;
+  } catch (_) {
+    return []; // the safety net (ADMIN_EMAILS) still works when the sheet cannot be read
+  }
+}
+
+function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatalogue = defaultGetCatalogue, now = Date.now } = {}) {
+  return async function handler(event) {
+    const requestId = (event.headers && event.headers["x-nf-request-id"]) || crypto.randomUUID();
+    const lower = {};
+    for (const [k, v] of Object.entries(event.headers || {})) lower[k.toLowerCase()] = v;
+    const origin = lower.origin || "";
+    const allowed = isOriginAllowed(origin, parseAllowedOrigins(env.ALLOWED_ORIGINS));
+    const cors = allowed ? { "Access-Control-Allow-Origin": origin, "Access-Control-Allow-Methods": "GET,POST,OPTIONS", "Access-Control-Allow-Headers": "Content-Type,Authorization", "Access-Control-Max-Age": "600", Vary: "Origin" } : {};
+    const json = (statusCode, body) => ({ statusCode, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", "x-request-id": requestId, ...cors }, body: JSON.stringify(body) });
+    const log = (level, obj) => console[level](JSON.stringify({ ...obj, request_id: requestId }));
+
+    if (event.httpMethod === "OPTIONS") return { statusCode: allowed ? 204 : 403, headers: cors, body: "" };
+    if (!allowed) return json(403, { error: "origin_not_allowed" });
+    const action = (event.queryStringParameters && event.queryStringParameters.action) || "";
+    const t = now();
+
+    if (action === "login" && event.httpMethod === "POST") {
+      const ip = lower["x-nf-client-connection-ip"] || lower["x-forwarded-for"] || "?";
+      const list = (attempts.get(ip) || []).filter((x) => t - x < LOGIN_WINDOW_MS);
+      if (list.length >= LOGIN_MAX) return json(429, { error: "too_many_attempts" });
+      list.push(t);
+      attempts.set(ip, list);
+      let body;
+      try { body = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body || "", "base64").toString("utf8") : event.body || "{}"); } catch (_) { return json(400, { error: "bad_request" }); }
+      let who;
+      try {
+        who = await admin.verifyGoogleIdToken(body && body.credential, { clientId: env.GOOGLE_CLIENT_ID, fetchImpl, now: t });
+      } catch (err) {
+        log("warn", { event: "admin_login_failed", reason: safeText(err && err.message, 40) });
+        return json(err && err.message === "not_configured" ? 500 : 401, { error: err && err.message === "not_configured" ? "server_error" : "invalid_login" });
+      }
+      const role = admin.roleFor(who.email, env, await sheetAllowlist(env, fetchImpl, t));
+      if (!role) {
+        log("warn", { event: "admin_login_denied" }); // never the address in the log
+        return json(403, { error: "not_authorized" });
+      }
+      let token;
+      try { token = admin.signSession({ email: who.email, role }, env.ADMIN_SESSION_SECRET, t); } catch (_) { return json(500, { error: "server_error" }); }
+      log("info", { event: "admin_login_ok", role });
+      return json(200, { token, user: { email: who.email, name: who.name, role }, expiresAt: t + admin.SESSION_TTL_MS });
+    }
+
+    if (action === "data" && event.httpMethod === "GET") {
+      const m = /^Bearer (\S+)$/.exec(lower.authorization || "");
+      const sess = m ? admin.verifySession(m[1], env.ADMIN_SESSION_SECRET, t) : null;
+      if (!sess) return json(401, { error: "unauthorized" });
+      const role = admin.roleFor(sess.email, env, await sheetAllowlist(env, fetchImpl, t));
+      if (!role) return json(403, { error: "not_authorized" });
+      try {
+        const cat = await getCatalogue({ fetchImpl, now: t, env });
+        const rows = (tab, kind) => (cat.tabs && cat.tabs[tab] ? cat.tabs[tab].rows : Object.entries(cat.items || {}).filter(([, v]) => v.type === kind).map(([id, v]) => ({ id, name_it: v.name_it, price: (v.priceCents || 0) / 100, venduto: v.sold ? "si" : "no" })));
+        let orders = null;
+        try { orders = (await callScript(env, fetchImpl, { action: "admin_orders" })).orders; } catch (err) { log("warn", { event: "admin_orders_unavailable", reason: safeText(err && err.message, 40) }); }
+        return json(200, {
+          user: { email: sess.email, role },
+          sources: cat.sources || null,
+          offers: { vasi: rows("vasi", "physical"), masterclass: rows("masterclass", "masterclass"), certificati: rows("certificati", "digital") },
+          standard: Array.isArray(cat.standard) ? cat.standard.slice(0, 300) : [],
+          orders,
+        });
+      } catch (err) {
+        log("error", { event: "admin_data_failed", message: safeText(err && err.message, 120) });
+        return json(500, { error: "server_error" });
+      }
+    }
+    return json(404, { error: "not_found" });
+  };
+}
+
+exports.handler = makeHandler();
+exports.makeHandler = makeHandler;
+exports._reset = _reset;
