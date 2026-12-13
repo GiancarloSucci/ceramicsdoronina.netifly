@@ -16,7 +16,7 @@ test("validUntil: one year after the purchase, dd.mm.yyyy", () => {
 test("parseCertificates reads the session metadata and the paid persons", () => {
   const md = { gc_1_id: "gc-50", gc_1_fmt: "printed", gc_1_to: "Maria", gc_1_from: "Anna", gc_1_wish: "Auguri", gc_1_mail: "a@b.it", item_ids: "gc-50" };
   const li = [{ quantity: 3, price: { product: { metadata: { item_id: "gc-50" } } } }];
-  assert.deepEqual(c.parseCertificates(md, li), [{ id: "gc-50", format: "printed", recipient: "Maria", from: "Anna", wishes: "Auguri", email: "a@b.it", persons: 3 }]);
+  assert.deepEqual(c.parseCertificates(md, li), [{ id: "gc-50", format: "printed", recipient: "Maria", from: "Anna", wishes: "Auguri", recipient_email: "a@b.it", persons: 3 }]);
   assert.deepEqual(c.parseCertificates({ item_ids: "v1" }, []), []);
 });
 

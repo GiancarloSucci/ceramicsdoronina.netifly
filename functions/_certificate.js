@@ -48,7 +48,7 @@ function parseCertificates(metadata, lineItems = []) {
       recipient: String(md[`gc_${n}_to`] || ""),
       from: String(md[`gc_${n}_from`] || ""),
       wishes: String(md[`gc_${n}_wish`] || ""),
-      email: String(md[`gc_${n}_mail`] || ""),
+      recipient_email: String(md[`gc_${n}_mail`] || ""),
       persons: li && Number.isInteger(li.quantity) ? li.quantity : 1,
     });
   }

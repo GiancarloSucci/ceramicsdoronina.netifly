@@ -844,6 +844,7 @@ function cleanCertificates(list) {
     from: str(c.from, 80),
     wishes: str(c.wishes, 250),
     email: str(c.email, 120),
+    recipient_email: str(c.recipient_email, 120),
     persons: Number.isInteger(c.persons) && c.persons >= 1 && c.persons <= 20 ? c.persons : 1,
     locale: ["it", "en", "ru"].includes(c.locale) ? c.locale : "it",
     valid_until: str(c.valid_until, 12),

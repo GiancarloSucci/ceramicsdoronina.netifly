@@ -350,7 +350,7 @@ function makeHandler({
           const wantedCerts = certLib.parseCertificates(sess.metadata, lineItems);
           for (let ci = 0; ci < wantedCerts.length; ci++) {
             const wc = wantedCerts[ci];
-            const entry = { ...wc, number: certLib.certNumber(sess.id, ci), valid_until: certLib.validUntil(typeof sess.created === "number" ? sess.created * 1000 : Date.now()), locale: ["it", "en", "ru"].includes(customer.locale) ? customer.locale : "it" };
+            const entry = { ...wc, email: customer.email || wc.recipient_email, number: certLib.certNumber(sess.id, ci), valid_until: certLib.validUntil(typeof sess.created === "number" ? sess.created * 1000 : Date.now()), locale: ["it", "en", "ru"].includes(customer.locale) ? customer.locale : "it" };
             try {
               entry.pdf_base64 = (await certLib.buildPdf({ id: entry.id, recipient: entry.recipient, from: entry.from, wishes: entry.wishes, persons: entry.persons, number: entry.number, validUntil: entry.valid_until }, entry.locale)).toString("base64");
             } catch (err) {

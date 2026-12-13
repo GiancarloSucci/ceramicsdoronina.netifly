@@ -64,6 +64,17 @@ test("printed certificate: the buyer gets the pickup text without PDF, the owner
   assert.match(w.mails[0].subject, /самовывоз/);
 });
 
+test("recipient e-mail: the recipient gets the gift card PDF too; without it only the buyer and the owner are mailed", () => {
+  const w = world();
+  w.ctx.issueCertificates_("cs_6", [{ ...CERT, recipient_email: "maria@example.com", from: "Anna" }], {});
+  assert.deepEqual(w.mails.map((m) => [m.to, m.attach]), [["buyer@example.com", 1], ["maria@example.com", 1], ["owner@example.com", 0]]);
+  assert.match(w.mails[1].body, /Anna ti ha regalato/);
+  assert.equal(w.rows[1][16], "maria@example.com");
+  const p = world();
+  p.ctx.issueCertificates_("cs_7", [{ ...CERT, format: "printed", recipient_email: "maria@example.com" }], {});
+  assert.deepEqual(p.mails.map((m) => m.to), ["buyer@example.com", "owner@example.com"], "printed: the recipient is not mailed");
+});
+
 test("a Stripe retry (same number) sends nothing again", () => {
   const w = world();
   w.ctx.issueCertificates_("cs_3", [CERT], {});

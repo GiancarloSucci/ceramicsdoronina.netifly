@@ -580,6 +580,7 @@ test("certificates: required for gc-50/150/200, validated, stored in the session
   assert.equal(code({ certificates: [{ ...good, format: "paper" }] }), "invalid_certificate");
   assert.equal(code({ certificates: [{ ...good, recipient: "" }] }), "invalid_certificate");
   assert.equal(code({ certificates: [{ ...good, email: "nope" }] }), "invalid_certificate");
+  assert.equal(code({ certificates: [{ ...good, email: "" }] }), "ok", "the recipient e-mail is optional");
   assert.equal(code({ certificates: [good, good] }), "certificate_required");
   assert.equal(code({ certificates: [{ ...good, id: "v1" }] }), "invalid_certificate");
   assert.equal(code({ certificates: [good] }, [{ id: "gc-50", quantity: 7 }]), "quantity_too_high");

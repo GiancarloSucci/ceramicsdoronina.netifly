@@ -614,7 +614,7 @@ function createEvent_(disp, rowIdx, b, sessionId, customer) {
 // Reply: [{number, status: 'issued'|'exists'|'failed', email: 'sent'|'failed:...', pdf: 'saved'|'missing'}].
 var CERT_TAB = 'Certificati_Emessi';
 var CERT_HEADERS = ['numero', 'data_ora', 'session_id', 'stato', 'formato', 'destinatario', 'mittente', 'dedica', 'persone', 'email_acquirente',
-  'item_id', 'valido_fino', 'lingua', 'link_pdf', 'email_inviata', 'note'];
+  'item_id', 'valido_fino', 'lingua', 'link_pdf', 'email_inviata', 'note', 'email_destinatario'];
 var CERT_STATES = ['pagato', 'pronto per il ritiro', 'consegnato', 'usato'];
 var CERT_FOLDER_NAME = 'Ceramics Doronina - Certificati regalo';
 var CERT_FOLDER_PROPERTY = 'CERT_FOLDER_ID';
@@ -633,6 +633,8 @@ var CERT_MAIL = {
     bodyE: 'Ciao,\n\ngrazie per il tuo acquisto! In allegato trovi la carta regalo per un {kind}, per {to}.\n\nNumero: {n}\nValida fino al: {until}\n\nChi la riceve può concordare la data e l\'ora con noi, su prenotazione. Studio: {addr}.\n\nA presto,\nCeramics Doronina',
     subjectP: 'Carta regalo Ceramics Doronina {n}: ritiro in studio',
     bodyP: 'Ciao,\n\ngrazie per il tuo acquisto! Stiamo preparando la carta regalo stampata per un {kind}, per {to}.\n\nNumero: {n}\nValida fino al: {until}\n\nTi avviseremo appena è pronta: potrai ritirarla in studio, {addr}.\n\nA presto,\nCeramics Doronina',
+    subjectG: 'Hai ricevuto una carta regalo Ceramics Doronina!',
+    bodyG: 'Ciao {to},\n\n{from} ti ha regalato un {kind}! In allegato trovi la carta regalo.\n\nNumero: {n}\nValida fino al: {until}\n\nPer prenotare la data e l\'ora scrivici o passa in studio: {addr}.\n\nA presto,\nCeramics Doronina',
     subjectR: 'La tua carta regalo {n} è pronta per il ritiro',
     bodyR: 'Ciao,\n\nla carta regalo stampata {n} (per {to}) è pronta: puoi ritirarla in studio, {addr}.\n\nA presto,\nCeramics Doronina'
   },
@@ -641,6 +643,8 @@ var CERT_MAIL = {
     bodyE: 'Hello,\n\nthank you for your purchase! Attached is the gift card for a {kind}, for {to}.\n\nNumber: {n}\nValid until: {until}\n\nThe recipient can agree the date and time with us, by prior booking. Studio: {addr}.\n\nSee you soon,\nCeramics Doronina',
     subjectP: 'Ceramics Doronina gift card {n}: pickup at the studio',
     bodyP: 'Hello,\n\nthank you for your purchase! We are preparing the printed gift card for a {kind}, for {to}.\n\nNumber: {n}\nValid until: {until}\n\nWe will let you know as soon as it is ready: you can collect it at the studio, {addr}.\n\nSee you soon,\nCeramics Doronina',
+    subjectG: 'You have received a Ceramics Doronina gift card!',
+    bodyG: 'Hello {to},\n\n{from} gave you a {kind}! The gift card is attached.\n\nNumber: {n}\nValid until: {until}\n\nTo book the date and time write to us or visit the studio: {addr}.\n\nSee you soon,\nCeramics Doronina',
     subjectR: 'Your gift card {n} is ready for pickup',
     bodyR: 'Hello,\n\nthe printed gift card {n} (for {to}) is ready: you can collect it at the studio, {addr}.\n\nSee you soon,\nCeramics Doronina'
   },
@@ -649,6 +653,8 @@ var CERT_MAIL = {
     bodyE: 'Здравствуйте!\n\nСпасибо за покупку! Во вложении подарочный сертификат на {kind} для {to}.\n\nНомер: {n}\nДействителен до: {until}\n\nПолучатель может согласовать с нами дату и время занятия по предварительной записи. Студия: {addr}.\n\nДо встречи,\nCeramics Doronina',
     subjectP: 'Подарочный сертификат Ceramics Doronina {n}: самовывоз из студии',
     bodyP: 'Здравствуйте!\n\nСпасибо за покупку! Мы готовим печатный подарочный сертификат на {kind} для {to}.\n\nНомер: {n}\nДействителен до: {until}\n\nМы сообщим, как только он будет готов: забрать его можно в студии, {addr}.\n\nДо встречи,\nCeramics Doronina',
+    subjectG: 'Вам подарили сертификат Ceramics Doronina!',
+    bodyG: 'Здравствуйте, {to}!\n\n{from} дарит вам {kind}! Подарочный сертификат во вложении.\n\nНомер: {n}\nДействителен до: {until}\n\nЧтобы записаться на удобные дату и время, напишите нам или приходите в студию: {addr}.\n\nДо встречи,\nCeramics Doronina',
     subjectR: 'Ваш подарочный сертификат {n} готов к выдаче',
     bodyR: 'Здравствуйте!\n\nПечатный подарочный сертификат {n} (для {to}) готов: его можно забрать в студии, {addr}.\n\nДо встречи,\nCeramics Doronina'
   }
@@ -657,7 +663,7 @@ var CERT_MAIL = {
 function certText_(tpl, c) {
   var names = KIND_NAMES[c.id] || KIND_NAMES['gc-50'];
   return String(tpl).replace(/\{n\}/g, c.number).replace(/\{to\}/g, c.recipient).replace(/\{until\}/g, c.valid_until)
-    .replace(/\{kind\}/g, names[c.locale] || names.it).replace(/\{addr\}/g, STUDIO_ADDRESS);
+    .replace(/\{from\}/g, c.from || ({ it: 'Un amico', en: 'A friend', ru: 'Друг' }[c.locale] || 'Un amico')).replace(/\{kind\}/g, names[c.locale] || names.it).replace(/\{addr\}/g, STUDIO_ADDRESS);
 }
 
 function ownerEmail_() {
@@ -693,19 +699,20 @@ function cleanCert_(c) {
   var str = function (v, max) { return String(v === null || v === undefined ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max); };
   var out = {
     number: str(c.number, 20), id: str(c.id, 40), format: c.format === 'printed' ? 'printed' : 'electronic',
-    recipient: str(c.recipient, 80), from: str(c.from, 80), wishes: str(c.wishes, 250), email: str(c.email, MAX_EMAIL),
+    recipient: str(c.recipient, 80), from: str(c.from, 80), wishes: str(c.wishes, 250), email: str(c.email, MAX_EMAIL), recipient_email: str(c.recipient_email, MAX_EMAIL),
     persons: Math.max(1, Math.min(20, parseInt(c.persons, 10) || 1)), locale: LOCALES.indexOf(c.locale) >= 0 ? c.locale : 'it',
     valid_until: str(c.valid_until, 12), pdf: typeof c.pdf_base64 === 'string' && /^[A-Za-z0-9+\/=]*$/.test(c.pdf_base64) ? c.pdf_base64 : ''
   };
+  if (out.recipient_email && !EMAIL_RE.test(out.recipient_email)) out.recipient_email = '';
   if (!CERT_NO_RE.test(out.number) || !out.recipient || !EMAIL_RE.test(out.email)) return null;
   return out;
 }
 
-function sendCertMail_(c, kind, blob) {
+function sendCertMail_(c, kind, blob, to) {
   var m = CERT_MAIL[c.locale] || CERT_MAIL.it;
   var opts = { name: 'Ceramics Doronina' };
   if (blob) opts.attachments = [blob];
-  GmailApp.sendEmail(c.email, certText_(m['subject' + kind], c), certText_(m['body' + kind], c), opts);
+  GmailApp.sendEmail(to || c.email, certText_(m['subject' + kind], c), certText_(m['body' + kind], c), opts);
 }
 
 function issueCertificates_(sessionId, list, customer) {
@@ -732,7 +739,7 @@ function issueCertificates_(sessionId, list, customer) {
       } catch (err) { res.pdf = 'failed'; }
     }
     sh.appendRow([c.number, new Date().toISOString(), String(sessionId || ''), CERT_STATES[0], c.format === 'printed' ? 'stampata' : 'elettronica',
-      safeText_(c.recipient), safeText_(c.from), safeText_(c.wishes), c.persons, safeText_(c.email), c.id, c.valid_until, c.locale, link, '', blob ? '' : 'PDF mancante: generarlo a mano']);
+      safeText_(c.recipient), safeText_(c.from), safeText_(c.wishes), c.persons, safeText_(c.email), c.id, c.valid_until, c.locale, link, '', blob ? '' : 'PDF mancante: generarlo a mano', safeText_(c.recipient_email)]);
     numbers.push(c.number);
     var row = sh.getLastRow();
     try {
@@ -744,6 +751,7 @@ function issueCertificates_(sessionId, list, customer) {
       } else {
         if (!blob) throw new Error('pdf_missing');
         sendCertMail_(c, 'E', blob);
+        if (c.recipient_email) sendCertMail_(c, 'G', blob, c.recipient_email); // the recipient gets the gift card too
         GmailApp.sendEmail(ownerEmail_(), 'Venduta carta regalo elettronica ' + c.number, 'Numero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nCliente: ' + c.email + '\nPDF: ' + link, { name: 'Ceramics Doronina' });
       }
       sh.getRange(row, 15).setValue('si');

@@ -192,7 +192,7 @@ function validateGroup(it, catalogue, soldList, holds) {
 }
 
 // ---- Personalised gift cards: the site sends body.certificates = [{id, format, recipient, from, wishes, email}] for the
-// gift cards below. Server rules: format electronic|printed, recipient 1..80, from <= 80, wishes <= 250, a valid buyer e-mail;
+// gift cards below. Server rules: format electronic|printed, recipient 1..80, from <= 80, wishes <= 250, an optional valid recipient e-mail (the buyer's e-mail comes from Stripe);
 // the persons (quantity) of the group card is 1..6, the other two cards are exactly 1.
 const CERT_CARDS = { "gc-50": { max: 6 }, "gc-150": { max: 1 }, "gc-200": { max: 1 }, "gc-test": { max: 1 } };
 const CERT_FORMATS = ["electronic", "printed"];
@@ -219,8 +219,8 @@ function validateCertificates(body, mergedItems) {
     if (quantity > CERT_CARDS[id].max) throw new ValidationError("quantity_too_high", id);
     if (!CERT_FORMATS.includes(c.format)) throw new ValidationError("invalid_certificate", id);
     const recipient = cleanCertText(c.recipient, 80);
-    const email = cleanCertText(c.email, 120).toLowerCase();
-    if (!recipient || !CERT_EMAIL_RE.test(email)) throw new ValidationError("invalid_certificate", id);
+    const email = cleanCertText(c.email, 120).toLowerCase(); // the RECIPIENT's e-mail, optional (the buyer's one comes from Stripe)
+    if (!recipient || (email && !CERT_EMAIL_RE.test(email))) throw new ValidationError("invalid_certificate", id);
     out.push({ id, quantity, format: c.format, recipient, from: cleanCertText(c.from, 80), wishes: cleanCertText(c.wishes, 250), email });
   }
   return out;
@@ -394,7 +394,7 @@ function buildSessionParams({ items, locale, catalogue, siteUrl, now = Date.now,
     params.metadata[`gc_${n}_to`] = c.recipient;
     if (c.from) params.metadata[`gc_${n}_from`] = c.from;
     if (c.wishes) params.metadata[`gc_${n}_wish`] = c.wishes;
-    params.metadata[`gc_${n}_mail`] = c.email;
+    if (c.email) params.metadata[`gc_${n}_mail`] = c.email;
   });
   if (consents) {
     // Evidence kept by Stripe with the session and copied by the webhook into the private orders tabs.
