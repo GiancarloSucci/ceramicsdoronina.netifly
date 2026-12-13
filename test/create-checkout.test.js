@@ -420,7 +420,7 @@ test("live catalogue: sheet unreachable falls back to the snapshot (checkout kee
   console.warn = () => {};
   try {
     const h = makeHandler({ stripeFactory: () => f.client, env, fetchImpl: async () => { throw new Error("down"); }, now: () => 1_000_000_000_000 });
-    const r = await h(post({ items: [{ id: "gc-50", quantity: 1 }] }));
+    const r = await h(post({ items: [{ id: "gc-50", quantity: 1 }], certificates: [{ id: "gc-50", format: "electronic", recipient: "Anna", email: "a@b.it" }] }));
     assert.equal(r.statusCode, 200, r.body);
   } finally {
     console.warn = orig;
@@ -567,4 +567,28 @@ test("success_url fallbacks: nothing set, or an invalid base (http, credentials,
   }
   assert.deepEqual(normalizeConfirmBase({ CONFIRMATION_BASE_URL: "https://a.example/x/" }), { base: "https://a.example/x", invalid: false });
   assert.deepEqual(normalizeConfirmBase({}), { base: null, invalid: false });
+});
+
+// ---- personalised gift cards ----
+test("certificates: required for gc-50/150/200, validated, stored in the session metadata", async () => {
+  const { validateCertificates } = require("../functions/create-checkout.js");
+  const items = [{ id: "gc-50", quantity: 3 }];
+  const good = { id: "gc-50", format: "printed", recipient: "  Maria  Rossi ", from: "Anna", wishes: "Auguri!", email: "Maria@Example.IT" };
+  assert.deepEqual(validateCertificates({ certificates: [good] }, items), [{ id: "gc-50", quantity: 3, format: "printed", recipient: "Maria Rossi", from: "Anna", wishes: "Auguri!", email: "maria@example.it" }]);
+  const code = (body, its = items) => { try { validateCertificates(body, its); return "ok"; } catch (e) { return e.code; } };
+  assert.equal(code({}), "certificate_required");
+  assert.equal(code({ certificates: [{ ...good, format: "paper" }] }), "invalid_certificate");
+  assert.equal(code({ certificates: [{ ...good, recipient: "" }] }), "invalid_certificate");
+  assert.equal(code({ certificates: [{ ...good, email: "nope" }] }), "invalid_certificate");
+  assert.equal(code({ certificates: [good, good] }), "certificate_required");
+  assert.equal(code({ certificates: [{ ...good, id: "v1" }] }), "invalid_certificate");
+  assert.equal(code({ certificates: [good] }, [{ id: "gc-50", quantity: 7 }]), "quantity_too_high");
+  assert.equal(code({ certificates: [{ ...good, id: "gc-150" }] }, [{ id: "gc-150", quantity: 2 }]), "quantity_too_high");
+  assert.equal(code({}, [{ id: "v1", quantity: 1 }]), "ok");
+  assert.equal(code({ certificates: [good] }, [{ id: "v1", quantity: 1 }]), "invalid_certificate");
+  const long = validateCertificates({ certificates: [{ ...good, wishes: "x".repeat(400), recipient: "y".repeat(200) }] }, items)[0];
+  assert.equal(long.wishes.length, 250);
+  assert.equal(long.recipient.length, 80);
+  const { buildSessionParams } = require("../functions/create-checkout.js");
+  assert.equal(typeof buildSessionParams, "function");
 });

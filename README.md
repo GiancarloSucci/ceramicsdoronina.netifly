@@ -172,3 +172,15 @@ Besides the **special** workshops (rows of the tab `Masterclass`, shown as cards
 
 - **Dates without workshops**: a fourth tab of the same Google Sheet, `DateNoWorkshop`, lists the dates that must NOT be offered, even on a Friday, Saturday or Sunday. Publish it as CSV (File > Share > Publish to web, that tab, CSV) and put its link in the Netlify variable `CATALOGUE_DATENOWORKSHOP_CSV_URL`. No fixed header: every date written in any cell counts (`12.12.2026`, `2026-12-12`), and a range (`24.12.2026 - 26.12.2026`, also `to`/`al`) blocks every day of it. When the variable is set but the tab cannot be read nothing is offered (fail closed); when it is not set every date is offered (warning `standard_dates_not_configured`). The special workshops of the tab `Masterclass` are no longer shown nor do they block dates.
 - **Registration**: bookings and payments are recorded like all the others (webhook, order log `Ordini_Masterclass`, calendar event). The first paid booking of a session makes the Apps Script (`VERSION` 12) add its row `sh-/sw-YYYYMMDD` to the tab `Masterclass` (text date, `seats_total` 6, `seats_booked` = persons); these rows are never shown as cards, they only hold the seats booked, and are ignored once the date has passed.
+
+## Personalised gift cards (certificates)
+The site sends `certificates: [{id, format, recipient, from, wishes, email}]` with the cart for `gc-50` (group, 1..6 persons),
+`gc-150` (individual) and `gc-200` (for two); `create-checkout` validates them (`certificate_required` / `invalid_certificate`) and
+stores them in the session metadata (`gc_<n>_{id,fmt,to,from,wish,mail}`). After the payment `stripe-webhook` builds, per card, the
+number `CD-XXXXXX` (deterministic from the session id) and the PDF (`functions/_certificate.js`: template `functions/certificate-assets/<gruppo|individuale|due>.jpg`
++ Noto Serif, so Russian works) and sends them in the POST to the Apps Script (contract v13, `certificates`). The script saves the PDF
+in the Drive folder "Ceramics Doronina - Certificati regalo", writes the tab `Certificati_Emessi` of the private orders file
+(state `pagato`; drop-down: pronto per il ritiro, consegnato, usato) and e-mails the buyer (electronic: PDF attached; printed:
+pickup text) and the owner (printed: PDF to print). The menu **Certificati** of the catalogue sheet checks / marks as used, resends,
+and sends "ready for pickup". Set the script property `OWNER_EMAIL` (default: the script owner). Redeploy the script (authorize: Drive
+and Gmail permissions + New version). To change a template, replace the JPG (1748x2480, bottom 40% empty).

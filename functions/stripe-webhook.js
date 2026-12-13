@@ -28,6 +28,7 @@
 const crypto = require("crypto");
 const { defaultStripeFactory, decodeBody, safeText, parseBookings } = require("./_shared.js");
 const catalogueSource = require("./_catalogue-source.js");
+const certLib = require("./_certificate.js");
 
 const HANDLED = [
   "checkout.session.completed",
@@ -344,6 +345,20 @@ function makeHandler({
           if (ids || bookings.length) ({ items } = await getCatalogue({ fetchImpl, env }));
           if (ids) pieces = uniquePieceIds(ids, items);
           order = buildOrder(sess, lineItems, ids, bookings, items);
+          // personalised gift cards: number + PDF per card (deterministic number, so Stripe retries rebuild the same one)
+          const certificates = [];
+          const wantedCerts = certLib.parseCertificates(sess.metadata, lineItems);
+          for (let ci = 0; ci < wantedCerts.length; ci++) {
+            const wc = wantedCerts[ci];
+            const entry = { ...wc, number: certLib.certNumber(sess.id, ci), valid_until: certLib.validUntil(typeof sess.created === "number" ? sess.created * 1000 : Date.now()), locale: ["it", "en", "ru"].includes(customer.locale) ? customer.locale : "it" };
+            try {
+              entry.pdf_base64 = (await certLib.buildPdf({ id: entry.id, recipient: entry.recipient, from: entry.from, wishes: entry.wishes, persons: entry.persons, number: entry.number, validUntil: entry.valid_until }, entry.locale)).toString("base64");
+            } catch (err) {
+              log("error", { event: "certificate_pdf_failed", session_id: sess.id, id: entry.id, message: safeText(err && err.message, 120) });
+              lines.push(`ACTION: the PDF of certificate ${entry.number} could not be generated: create it manually`);
+            }
+            certificates.push(entry);
+          }
           const hasWork = pieces.length > 0 || bookings.length > 0;
           const hasOrder = order.order.lines.length > 0;
           if (!hasWork) sheetOutcome = "nothing_to_record";
@@ -353,7 +368,7 @@ function makeHandler({
           const deadline = new Promise((resolve) => {
             timer = setTimeout(() => resolve({ ok: false, reason: "deadline" }), MARK_DEADLINE_MS);
           });
-          const r = await Promise.race([markSold(pieces, { fetchImpl, env, bookings, sessionId: sess.id, customer, order: order.order, consent: buildConsent(sess) }), deadline]).finally(() => clearTimeout(timer));
+          const r = await Promise.race([markSold(pieces, { fetchImpl, env, bookings, sessionId: sess.id, customer, order: order.order, consent: buildConsent(sess), certificates }), deadline]).finally(() => clearTimeout(timer));
           if (r && r.ok) {
             if (hasWork) sheetOutcome = "ok";
             scriptVersion = r.version;

@@ -6,7 +6,7 @@
   node_bundler = "esbuild"
   # catalogue.json / sold.json / _catalogue-source.js are require()d, so esbuild bundles them; listed
   # explicitly as a safety net.
-  included_files = ["functions/catalogue.json", "functions/sold.json", "functions/_shared.js", "functions/_catalogue-source.js"]
+  included_files = ["functions/catalogue.json", "functions/sold.json", "functions/_shared.js", "functions/_catalogue-source.js", "functions/_certificate.js", "functions/certificate-assets/*"]
 
 # Confirmation page shown after payment: no caching, no referrer (its URL carries the Checkout session id), inline script and style only
 [[headers]]

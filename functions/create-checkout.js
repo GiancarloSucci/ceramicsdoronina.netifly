@@ -191,7 +191,42 @@ function validateGroup(it, catalogue, soldList, holds) {
   if (it.quantity > free) throw new ValidationError("not_enough_seats", it.id);
 }
 
-// Validates the (already JSON-parsed) body. Returns {items:[{id,quantity}], locale, consents}
+// ---- Personalised gift cards: the site sends body.certificates = [{id, format, recipient, from, wishes, email}] for the
+// gift cards below. Server rules: format electronic|printed, recipient 1..80, from <= 80, wishes <= 250, a valid buyer e-mail;
+// the persons (quantity) of the group card is 1..6, the other two cards are exactly 1.
+const CERT_CARDS = { "gc-50": { max: 6 }, "gc-150": { max: 1 }, "gc-200": { max: 1 }, "gc-test": { max: 1 } };
+const CERT_FORMATS = ["electronic", "printed"];
+const CERT_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const cleanCertText = (v, max) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max);
+
+function validateCertificates(body, mergedItems) {
+  const cards = mergedItems.filter(({ id }) => Object.prototype.hasOwnProperty.call(CERT_CARDS, id));
+  const raw = body && body.certificates;
+  if (!cards.length) {
+    if (raw !== undefined && !(Array.isArray(raw) && raw.length === 0)) throw new ValidationError("invalid_certificate");
+    return [];
+  }
+  if (!Array.isArray(raw) || raw.length > cards.length) throw new ValidationError("certificate_required", cards[0].id);
+  const byId = new Map();
+  for (const c of raw) {
+    if (!c || typeof c !== "object" || Array.isArray(c) || typeof c.id !== "string" || !Object.prototype.hasOwnProperty.call(CERT_CARDS, c.id) || byId.has(c.id)) throw new ValidationError("invalid_certificate");
+    byId.set(c.id, c);
+  }
+  const out = [];
+  for (const { id, quantity } of cards) {
+    const c = byId.get(id);
+    if (!c) throw new ValidationError("certificate_required", id);
+    if (quantity > CERT_CARDS[id].max) throw new ValidationError("quantity_too_high", id);
+    if (!CERT_FORMATS.includes(c.format)) throw new ValidationError("invalid_certificate", id);
+    const recipient = cleanCertText(c.recipient, 80);
+    const email = cleanCertText(c.email, 120).toLowerCase();
+    if (!recipient || !CERT_EMAIL_RE.test(email)) throw new ValidationError("invalid_certificate", id);
+    out.push({ id, quantity, format: c.format, recipient, from: cleanCertText(c.from, 80), wishes: cleanCertText(c.wishes, 250), email });
+  }
+  return out;
+}
+
+// Validates the (already JSON-parsed) body. Returns {items:[{id,quantity}], locale, consents, certificates}
 // with duplicate ids merged (locale is null when missing/invalid: Stripe auto and
 // Italian copy are used; a masterclass id may appear only once: duplicate_item); throws
 // ValidationError on any client fault. Errors about a specific line carry itemId.
@@ -225,7 +260,8 @@ function validateBody(body, catalogue = {}, soldList = [], holds = {}) {
     if (!groups.has(id) && quantity > max) throw new ValidationError("quantity_too_high", id);
     out.push({ id, quantity });
   }
-  return { items: out, locale: LOCALES.includes(body.locale) ? body.locale : null, consents };
+  const certificates = validateCertificates(body, out);
+  return { items: out, locale: LOCALES.includes(body.locale) ? body.locale : null, consents, certificates };
 }
 
 function productName(p, locale, suffix = "") {
@@ -299,7 +335,7 @@ function logLine(level, obj) {
 // `confirmBase`: https base of the Netlify confirmation page (order-confirmed.html); without it success_url is the site's stripe-success.html.
 // `consents` ({privacy, email_marketing, other_channels, third_party}, from validateBody) adds the consent metadata (no personal data) and the
 // privacy line under the pay button; `privacyVersion` names the accepted notice.
-function buildSessionParams({ items, locale, catalogue, siteUrl, now = Date.now, consents, privacyVersion: privacyVer = DEFAULT_PRIVACY_VERSION, confirmBase = null }) {
+function buildSessionParams({ items, locale, catalogue, siteUrl, now = Date.now, consents, certificates = [], privacyVersion: privacyVer = DEFAULT_PRIVACY_VERSION, confirmBase = null }) {
   const loc = LOCALES.includes(locale) ? locale : null;
   const line_items = buildLineItems(items, catalogue, siteUrl, loc || "it");
   const physicalCents = physicalSubtotal(items, catalogue);
@@ -350,6 +386,17 @@ function buildSessionParams({ items, locale, catalogue, siteUrl, now = Date.now,
     metadata: { item_ids: kept.join(",") },
   };
   if (bookings.length) params.metadata.bookings = bookings.join(",");
+  // personalised gift cards: gc_<n>_{id,fmt,to,from,wish,mail}, read back by the webhook (each value <= 250 chars < Stripe's 500)
+  certificates.forEach((c, i) => {
+    const n = i + 1;
+    params.metadata[`gc_${n}_id`] = c.id;
+    params.metadata[`gc_${n}_fmt`] = c.format;
+    params.metadata[`gc_${n}_to`] = c.recipient;
+    if (c.from) params.metadata[`gc_${n}_from`] = c.from;
+    if (c.wishes) params.metadata[`gc_${n}_wish`] = c.wishes;
+    params.metadata[`gc_${n}_mail`] = c.email;
+  });
+  if (certificates.length) params.customer_email = certificates[0].email;
   if (consents) {
     // Evidence kept by Stripe with the session and copied by the webhook into the private orders tabs.
     params.metadata.privacy_accepted = "1";
@@ -503,7 +550,7 @@ function makeHandler({
       return json(500, { error: "server_error" }, cors, requestId);
     }
 
-    let items, locale, cat, consents;
+    let items, locale, cat, consents, certificates;
     try {
       let body;
       try {
@@ -530,7 +577,7 @@ function makeHandler({
           logLine("warn", { event: "holds_unavailable", request_id: requestId, type: err && err.type, code: err && err.code, message: safeText(err && err.message, 200) });
         }
       }
-      ({ items, locale, consents } = validateBody(body, cat, catalogue ? soldList || require("./sold.json") : [], holds));
+      ({ items, locale, consents, certificates } = validateBody(body, cat, catalogue ? soldList || require("./sold.json") : [], holds));
     } catch (err) {
       if (err instanceof ValidationError) {
         const log = { event: "validation_failed", request_id: requestId, code: err.code };
@@ -548,7 +595,7 @@ function makeHandler({
 
     try {
       const { params, itemIds, itemIdsTruncated, bookingsTruncated, subtotalCents, shippingCents } = buildSessionParams({
-        items, locale, catalogue: cat, siteUrl, now, consents, privacyVersion: privacyVersion(env), confirmBase: confirm.base,
+        items, locale, catalogue: cat, siteUrl, now, consents, certificates, privacyVersion: privacyVersion(env), confirmBase: confirm.base,
       });
       if (itemIdsTruncated) {
         logLine("warn", { event: "metadata_item_ids_truncated", request_id: requestId, kept: params.metadata.item_ids });
@@ -619,6 +666,8 @@ exports.makeHandler = makeHandler;
 exports.isOriginAllowed = isOriginAllowed;
 exports.parseAllowedOrigins = parseAllowedOrigins;
 exports.validateBody = validateBody;
+exports.validateCertificates = validateCertificates;
+exports.CERT_CARDS = CERT_CARDS;
 exports.validateConsents = validateConsents;
 exports.privacyVersion = privacyVersion;
 exports.normalizeConfirmBase = normalizeConfirmBase;

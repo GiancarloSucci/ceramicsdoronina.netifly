@@ -123,7 +123,7 @@ test("marks vases and books seats in one call (v2 reply)", () => {
   const s = fresh();
   const r = script(s)({ secret: "S", session_id: "cs_1", ids: ["v3"], bookings: [{ id: "mc1", seats: 2 }, { id: "mc2", seats: 2 }, { id: "nope", seats: 1 }] });
   assert.deepEqual(r, {
-    ok: true, version: 12, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
+    ok: true, version: 13, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
     booked: [
       { id: "mc1", seats: 2, booked_after: 2, total: 8, overbooked: false, duplicate: false, calendar: SKIP }, // blank seats_booked = 0
       { id: "mc2", seats: 2, booked_after: 5, total: 4, overbooked: true, duplicate: false, calendar: SKIP }, // recorded anyway
@@ -161,7 +161,7 @@ test("blank seats_total (or no column) means unlimited: total null, never overbo
   const text = { ...fresh(), Masterclass: [["id", "seats_total", "seats_booked"], ["mc1", "many", 5]] };
   assert.deepEqual([script(text)({ secret: "S", session_id: "cs_3", ids: [], bookings: [{ id: "mc1", seats: 1 }] }).booked[0].total], [null], "non-numeric cell: unknown");
   const v = script(fresh())({ secret: "S", ids: ["v1"] });
-  assert.deepEqual(v, { ok: true, version: 12, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
+  assert.deepEqual(v, { ok: true, version: 13, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
 });
 
 test("limited seats_total above 8 and seats 20 work; seats up to 999 are valid, 1000 is rejected", () => {
@@ -396,7 +396,7 @@ test("calendar: no customer data in Ordini or in the reply", () => {
 
 test("doGet names the deployed contract version and nothing else (no secret, no sheet data)", () => {
   const r = script(fresh(), "TOPSECRET").get();
-  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 12 });
+  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 13 });
 });
 
 // ---- order log (contract v4): private tabs per kind in a SEPARATE spreadsheet, full customer record, four consents ----
@@ -540,7 +540,7 @@ test("authorize(): creates the orders file AND its three tabs (header bold, froz
   assert.equal(a.authorize(), "Owner");
   assert.deepEqual([a.created.length, a.props.ORDERS_SPREADSHEET_ID, a.locks.taken, a.locks.held], [1, "auto1", 1, 0]);
   const tabs = a.orderTabs();
-  assert.deepEqual(Object.keys(tabs).sort(), TABS3, "Sheet1 (the empty default) is gone");
+  assert.deepEqual(Object.keys(tabs).sort(), ["Certificati_Emessi", ...TABS3], "Sheet1 (the empty default) is gone");
   for (const name of TABS3) {
     assert.deepEqual(tabs[name], [HEAD], name + ": header row only");
     const m = a.meta["auto1:" + name];
@@ -560,7 +560,7 @@ test("authorize(): creates the orders file AND its three tabs (header bold, froz
   own.others.ord1.Notes = [["x"]];
   own.others.ord1.Sheet1 = [["not empty"]];
   assert.equal(script(fresh(), "S", own).authorize(), "Owner");
-  assert.deepEqual(Object.keys(own.others.ord1).sort(), ["Notes", ...TABS3, "Sheet1"].sort(), "a non-empty Sheet1 is never deleted");
+  assert.deepEqual(Object.keys(own.others.ord1).sort(), ["Notes", "Certificati_Emessi", ...TABS3, "Sheet1"].sort(), "a non-empty Sheet1 is never deleted");
   assert.throws(() => script(fresh(), "S", { props: { ORDERS_SPREADSHEET_ID: "nope" } }).authorize(), /no access/);
   assert.throws(() => script(fresh(), "S", { failCreate: true }).authorize(), /drive refused/);
 });
@@ -569,7 +569,7 @@ test("authorize(): a default sheet is deleted only when it is empty and another 
   const only = withOrders();
   only.others.ord1.Sheet1 = [];
   assert.equal(script(fresh(), "S", only).authorize(), "Owner");
-  assert.deepEqual(Object.keys(only.others.ord1).sort(), TABS3, "empty Sheet1 deleted once the three tabs exist");
+  assert.deepEqual(Object.keys(only.others.ord1).sort(), ["Certificati_Emessi", ...TABS3], "empty Sheet1 deleted once the three tabs exist");
   const italian = withOrders();
   italian.others.ord1.Foglio1 = [];
   script(fresh(), "S", italian).authorize();

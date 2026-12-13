@@ -832,7 +832,26 @@ function cleanConsent(c) {
 //   {ok:true, marked[, booked]}  |  {ok:false, reason}  (reason "not_configured" when env is unset,
 //   "script_outdated" when an ok reply does not name the Vasi tab or, with bookings, is older than version 2)
 // Retries (up to 2, short backoff) only on network errors, timeouts, 5xx and non-JSON answers.
-async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, sleep = defaultSleep, timeoutMs = FETCH_TIMEOUT_MS, bookings, sessionId, customer, order, consent } = {}) {
+const CERT_ID_RE = /^gc-[A-Za-z0-9_-]{1,30}$/;
+const MAX_PDF_B64 = 3_000_000; // ~2.2 MB of PDF
+function cleanCertificates(list) {
+  const str = (v, max) => String(v == null ? "" : v).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, max);
+  return list.slice(0, 3).filter((c) => c && CERT_ID_RE.test(String(c.id))).map((c) => ({
+    number: str(c.number, 20),
+    id: String(c.id),
+    format: c.format === "printed" ? "printed" : "electronic",
+    recipient: str(c.recipient, 80),
+    from: str(c.from, 80),
+    wishes: str(c.wishes, 250),
+    email: str(c.email, 120),
+    persons: Number.isInteger(c.persons) && c.persons >= 1 && c.persons <= 20 ? c.persons : 1,
+    locale: ["it", "en", "ru"].includes(c.locale) ? c.locale : "it",
+    valid_until: str(c.valid_until, 12),
+    pdf_base64: typeof c.pdf_base64 === "string" && c.pdf_base64.length <= MAX_PDF_B64 && /^[A-Za-z0-9+/=]+$/.test(c.pdf_base64) ? c.pdf_base64 : "",
+  }));
+}
+
+async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, sleep = defaultSleep, timeoutMs = FETCH_TIMEOUT_MS, bookings, sessionId, customer, order, consent, certificates } = {}) {
   const secret = env && env.CATALOGUE_WRITE_SECRET;
   const chk = checkUrl(env && env.CATALOGUE_WRITE_URL, WRITE_HOST);
   if (!chk.url || !secret) {
@@ -853,6 +872,8 @@ async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, 
     if (cust) body.customer = cust;
     body.order = cleanedOrder;
     body.consent = cleanConsent(consent);
+    // contract v13: personalised gift cards with the generated PDF (base64) for the script to store and e-mail
+    if (Array.isArray(certificates) && certificates.length) body.certificates = cleanCertificates(certificates);
   } else {
     body = book.length ? { secret, session_id: String(sessionId || ""), ids: [...ids], bookings: book } : { secret, ids: [...ids] };
     if (book.length && customer && (customer.email || customer.name)) body.customer = { email: String(customer.email || ""), name: String(customer.name || ""), locale: ["it", "en", "ru"].includes(customer.locale) ? customer.locale : "it" };
@@ -874,6 +895,7 @@ async function markSold(ids, { fetchImpl = globalThis.fetch, env = process.env, 
 module.exports = {
   getCatalogue,
   markSold,
+  cleanCertificates,
   markSoldLocal,
   markBookedLocal,
   parseCsv,

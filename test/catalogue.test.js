@@ -115,7 +115,7 @@ print(json.dumps([bc.img({"img1": "a.jpg"}, "vasi"), bc.img({"img1": "b.jpg"}, "
 });
 
 test("contract: every catalogue id x locales (incl. invalid) builds a valid Stripe session", async () => {
-  const { makeHandler } = require("../functions/create-checkout.js");
+  const { makeHandler, CERT_CARDS } = require("../functions/create-checkout.js");
   const { makeStripeFake } = require("./helpers/stripe-fake.js");
   const unsold = Object.fromEntries(Object.entries(catalogue).map(([id, p]) => [id, { ...p, sold: false }]));
   const ORIGIN = "https://ceramicsdoronina.it";
@@ -124,7 +124,7 @@ test("contract: every catalogue id x locales (incl. invalid) builds a valid Stri
     for (const id of Object.keys(unsold)) {
       const f = makeStripeFake({ catalogue: unsold, now });
       const h = makeHandler({ stripeFactory: () => f.client, env: { ALLOWED_ORIGINS: ORIGIN, STRIPE_SECRET_KEY: "sk_test_x" }, catalogue: unsold, soldList: [], now: () => now });
-      const r = await h({ httpMethod: "POST", headers: { origin: ORIGIN }, body: JSON.stringify({ items: [{ id, quantity: 1 }], locale, consents: { privacy: true, marketing_optout: false } }) });
+      const r = await h({ httpMethod: "POST", headers: { origin: ORIGIN }, body: JSON.stringify({ items: [{ id, quantity: 1 }], locale, consents: { privacy: true, marketing_optout: false }, certificates: CERT_CARDS[id] ? [{ id, format: "electronic", recipient: "Anna", email: "a@b.it" }] : undefined }) });
       assert.equal(r.statusCode, 200, `${id} ${locale}: ${r.body}`);
       assert.equal(f.calls.length, 1);
     }
@@ -133,7 +133,7 @@ test("contract: every catalogue id x locales (incl. invalid) builds a valid Stri
   const f = makeStripeFake({ catalogue: unsold, now });
   const h = makeHandler({ stripeFactory: () => f.client, env: { ALLOWED_ORIGINS: ORIGIN, STRIPE_SECRET_KEY: "sk_test_x" }, catalogue: unsold, soldList: [], now: () => now });
   const items = Object.keys(unsold).map((id) => ({ id, quantity: 1 }));
-  const r = await h({ httpMethod: "POST", headers: { origin: ORIGIN }, body: JSON.stringify({ items, locale: "it", consents: { privacy: true } }) });
+  const r = await h({ httpMethod: "POST", headers: { origin: ORIGIN }, body: JSON.stringify({ items, locale: "it", consents: { privacy: true }, certificates: Object.keys(CERT_CARDS).filter((id) => unsold[id]).map((id) => ({ id, format: "printed", recipient: "Anna", email: "a@b.it" })) }) });
   assert.equal(r.statusCode, 200, r.body);
   assert.equal(f.calls[0].line_items.length, items.length);
 });

@@ -81,7 +81,7 @@ var PHONE_COL = 6; // 1-based column of telefono: plain-text format so a leading
 var ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_ITEMS = 30; // cap on ids and on bookings per call
 var MAX_SEATS = 999; // persons in ONE booking (1..999; linear pricing is not limited to 20)
-var VERSION = 12; // Version
+var VERSION = 13; // Version
 
 function doPost(e) {
   var body;
@@ -144,7 +144,9 @@ function doPost(e) {
       events = res.events;
     }
     var orders = order === undefined ? { status: 'skipped', reason: 'no_order', rows: 0 } : logOrder_(body.session_id, order, customer, consent, events);
-    return out_({ ok: true, version: VERSION, sheet: SHEET_NAME, marked: marked, oversold: oversold, booked: booked, orders: orders });
+    var reply = { ok: true, version: VERSION, sheet: SHEET_NAME, marked: marked, oversold: oversold, booked: booked, orders: orders };
+    if (body.certificates !== undefined) reply.certificates = issueCertificates_(body.session_id, body.certificates, customer);
+    return out_(reply);
   } finally {
     lock.releaseLock();
   }
@@ -603,6 +605,248 @@ function createEvent_(disp, rowIdx, b, sessionId, customer) {
 }
 
 // Public health check: opening the /exec URL in a browser shows which code is deployed. No secret, no data, only the version.
+// ───────────────────────── GIFT CERTIFICATES (v13) ─────────────────────────
+// `certificates` (sent by the Netlify webhook after a paid order of a personalised gift card): [{number, id, format 'electronic'|'printed',
+// recipient, from, wishes, email (buyer), persons, locale, valid_until, pdf_base64}]. For each NEW number (a Stripe retry finds it
+// already there and sends nothing again) the script: saves the PDF in a private Drive folder, writes a row in the tab Certificati_Emessi
+// of the private orders file (state 'pagato') and sends the e-mails: the buyer gets the confirmation (electronic: with the PDF attached;
+// printed: with the pickup address) and the owner gets the notification (printed: with the PDF attached to print).
+// Reply: [{number, status: 'issued'|'exists'|'failed', email: 'sent'|'failed:...', pdf: 'saved'|'missing'}].
+var CERT_TAB = 'Certificati_Emessi';
+var CERT_HEADERS = ['numero', 'data_ora', 'session_id', 'stato', 'formato', 'destinatario', 'mittente', 'dedica', 'persone', 'email_acquirente',
+  'item_id', 'valido_fino', 'lingua', 'link_pdf', 'email_inviata', 'note'];
+var CERT_STATES = ['pagato', 'pronto per il ritiro', 'consegnato', 'usato'];
+var CERT_FOLDER_NAME = 'Ceramics Doronina - Certificati regalo';
+var CERT_FOLDER_PROPERTY = 'CERT_FOLDER_ID';
+var CERT_NO_RE = /^CD-[A-Z0-9]{6}$/;
+var STUDIO_ADDRESS = 'Via San Donato 17r, Genova';
+var KIND_NAMES = {
+  'gc-50': { it: 'workshop di gruppo', en: 'group workshop', ru: 'групповой мастер-класс' },
+  'gc-150': { it: 'workshop individuale', en: 'individual workshop', ru: 'индивидуальный мастер-класс' },
+  'gc-200': { it: 'workshop per due', en: 'workshop for two', ru: 'мастер-класс для двоих' },
+  'gc-test': { it: 'workshop (PROVA)', en: 'workshop (TEST)', ru: 'мастер-класс (ТЕСТ)' }
+};
+
+var CERT_MAIL = {
+  it: {
+    subjectE: 'La tua carta regalo Ceramics Doronina ({n})',
+    bodyE: 'Ciao,\n\ngrazie per il tuo acquisto! In allegato trovi la carta regalo per un {kind}, per {to}.\n\nNumero: {n}\nValida fino al: {until}\n\nChi la riceve può concordare la data e l\'ora con noi, su prenotazione. Studio: {addr}.\n\nA presto,\nCeramics Doronina',
+    subjectP: 'Carta regalo Ceramics Doronina {n}: ritiro in studio',
+    bodyP: 'Ciao,\n\ngrazie per il tuo acquisto! Stiamo preparando la carta regalo stampata per un {kind}, per {to}.\n\nNumero: {n}\nValida fino al: {until}\n\nTi avviseremo appena è pronta: potrai ritirarla in studio, {addr}.\n\nA presto,\nCeramics Doronina',
+    subjectR: 'La tua carta regalo {n} è pronta per il ritiro',
+    bodyR: 'Ciao,\n\nla carta regalo stampata {n} (per {to}) è pronta: puoi ritirarla in studio, {addr}.\n\nA presto,\nCeramics Doronina'
+  },
+  en: {
+    subjectE: 'Your Ceramics Doronina gift card ({n})',
+    bodyE: 'Hello,\n\nthank you for your purchase! Attached is the gift card for a {kind}, for {to}.\n\nNumber: {n}\nValid until: {until}\n\nThe recipient can agree the date and time with us, by prior booking. Studio: {addr}.\n\nSee you soon,\nCeramics Doronina',
+    subjectP: 'Ceramics Doronina gift card {n}: pickup at the studio',
+    bodyP: 'Hello,\n\nthank you for your purchase! We are preparing the printed gift card for a {kind}, for {to}.\n\nNumber: {n}\nValid until: {until}\n\nWe will let you know as soon as it is ready: you can collect it at the studio, {addr}.\n\nSee you soon,\nCeramics Doronina',
+    subjectR: 'Your gift card {n} is ready for pickup',
+    bodyR: 'Hello,\n\nthe printed gift card {n} (for {to}) is ready: you can collect it at the studio, {addr}.\n\nSee you soon,\nCeramics Doronina'
+  },
+  ru: {
+    subjectE: 'Ваш подарочный сертификат Ceramics Doronina ({n})',
+    bodyE: 'Здравствуйте!\n\nСпасибо за покупку! Во вложении подарочный сертификат на {kind} для {to}.\n\nНомер: {n}\nДействителен до: {until}\n\nПолучатель может согласовать с нами дату и время занятия по предварительной записи. Студия: {addr}.\n\nДо встречи,\nCeramics Doronina',
+    subjectP: 'Подарочный сертификат Ceramics Doronina {n}: самовывоз из студии',
+    bodyP: 'Здравствуйте!\n\nСпасибо за покупку! Мы готовим печатный подарочный сертификат на {kind} для {to}.\n\nНомер: {n}\nДействителен до: {until}\n\nМы сообщим, как только он будет готов: забрать его можно в студии, {addr}.\n\nДо встречи,\nCeramics Doronina',
+    subjectR: 'Ваш подарочный сертификат {n} готов к выдаче',
+    bodyR: 'Здравствуйте!\n\nПечатный подарочный сертификат {n} (для {to}) готов: его можно забрать в студии, {addr}.\n\nДо встречи,\nCeramics Doronina'
+  }
+};
+
+function certText_(tpl, c) {
+  var names = KIND_NAMES[c.id] || KIND_NAMES['gc-50'];
+  return String(tpl).replace(/\{n\}/g, c.number).replace(/\{to\}/g, c.recipient).replace(/\{until\}/g, c.valid_until)
+    .replace(/\{kind\}/g, names[c.locale] || names.it).replace(/\{addr\}/g, STUDIO_ADDRESS);
+}
+
+function ownerEmail_() {
+  var p = PropertiesService.getScriptProperties().getProperty('OWNER_EMAIL');
+  return p && EMAIL_RE.test(p) ? p : Session.getEffectiveUser().getEmail();
+}
+
+function certFolder_() {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty(CERT_FOLDER_PROPERTY);
+  if (id) {
+    try { return DriveApp.getFolderById(id); } catch (err) { /* recreated below */ }
+  }
+  var folder = DriveApp.createFolder(CERT_FOLDER_NAME);
+  props.setProperty(CERT_FOLDER_PROPERTY, folder.getId());
+  return folder;
+}
+
+// The tab Certificati_Emessi of the private orders file (created with header, frozen row and a drop-down on 'stato').
+function certTab_(target) {
+  var sh = target.getSheetByName(CERT_TAB);
+  if (!sh) sh = target.insertSheet(CERT_TAB);
+  if (sh.getLastRow() === 0) {
+    sh.getRange(1, 1, 1, CERT_HEADERS.length).setValues([CERT_HEADERS]).setFontWeight('bold');
+    sh.setFrozenRows(1);
+    sh.getRange(2, 4, 1000, 1).setDataValidation(SpreadsheetApp.newDataValidation().requireValueInList(CERT_STATES, true).build());
+  }
+  return sh;
+}
+
+function cleanCert_(c) {
+  if (!c || typeof c !== 'object') return null;
+  var str = function (v, max) { return String(v === null || v === undefined ? '' : v).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, max); };
+  var out = {
+    number: str(c.number, 20), id: str(c.id, 40), format: c.format === 'printed' ? 'printed' : 'electronic',
+    recipient: str(c.recipient, 80), from: str(c.from, 80), wishes: str(c.wishes, 250), email: str(c.email, MAX_EMAIL),
+    persons: Math.max(1, Math.min(20, parseInt(c.persons, 10) || 1)), locale: LOCALES.indexOf(c.locale) >= 0 ? c.locale : 'it',
+    valid_until: str(c.valid_until, 12), pdf: typeof c.pdf_base64 === 'string' && /^[A-Za-z0-9+\/=]*$/.test(c.pdf_base64) ? c.pdf_base64 : ''
+  };
+  if (!CERT_NO_RE.test(out.number) || !out.recipient || !EMAIL_RE.test(out.email)) return null;
+  return out;
+}
+
+function sendCertMail_(c, kind, blob) {
+  var m = CERT_MAIL[c.locale] || CERT_MAIL.it;
+  var opts = { name: 'Ceramics Doronina' };
+  if (blob) opts.attachments = [blob];
+  GmailApp.sendEmail(c.email, certText_(m['subject' + kind], c), certText_(m['body' + kind], c), opts);
+}
+
+function issueCertificates_(sessionId, list, customer) {
+  var results = [];
+  if (!Array.isArray(list)) return results;
+  var target;
+  try {
+    target = ordersSpreadsheet_(true);
+  } catch (err) {
+    return list.map(function () { return { status: 'failed', reason: 'orders_sheet_unavailable' }; });
+  }
+  var sh = certTab_(target);
+  var numbers = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (r) { return String(r[0]); }) : [];
+  list.slice(0, 3).forEach(function (raw) {
+    var c = cleanCert_(raw);
+    if (!c) { results.push({ status: 'failed', reason: 'bad_certificate' }); return; }
+    if (numbers.indexOf(c.number) >= 0) { results.push({ number: c.number, status: 'exists' }); return; }
+    var res = { number: c.number, status: 'issued', pdf: c.pdf ? 'saved' : 'missing', email: 'sent' };
+    var blob = null, link = '';
+    if (c.pdf) {
+      try {
+        blob = Utilities.newBlob(Utilities.base64Decode(c.pdf), 'application/pdf', c.number + '.pdf');
+        link = certFolder_().createFile(blob).getUrl();
+      } catch (err) { res.pdf = 'failed'; }
+    }
+    sh.appendRow([c.number, new Date().toISOString(), String(sessionId || ''), CERT_STATES[0], c.format === 'printed' ? 'stampata' : 'elettronica',
+      safeText_(c.recipient), safeText_(c.from), safeText_(c.wishes), c.persons, safeText_(c.email), c.id, c.valid_until, c.locale, link, '', blob ? '' : 'PDF mancante: generarlo a mano']);
+    numbers.push(c.number);
+    var row = sh.getLastRow();
+    try {
+      if (c.format === 'printed') {
+        sendCertMail_(c, 'P', null);
+        GmailApp.sendEmail(ownerEmail_(), 'Da stampare: carta regalo ' + c.number + ' per ' + c.recipient,
+          'Carta regalo stampata da preparare.\nNumero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nDa parte di: ' + c.from + '\nDedica: ' + c.wishes +
+          '\nCliente: ' + c.email + '\nValida fino al: ' + c.valid_until + '\nPDF: ' + (link || 'mancante'), blob ? { attachments: [blob], name: 'Ceramics Doronina' } : { name: 'Ceramics Doronina' });
+      } else {
+        if (!blob) throw new Error('pdf_missing');
+        sendCertMail_(c, 'E', blob);
+        GmailApp.sendEmail(ownerEmail_(), 'Venduta carta regalo elettronica ' + c.number, 'Numero: ' + c.number + '\nDestinatario: ' + c.recipient + '\nCliente: ' + c.email + '\nPDF: ' + link, { name: 'Ceramics Doronina' });
+      }
+      sh.getRange(row, 15).setValue('si');
+    } catch (err) {
+      res.email = 'failed:' + String(err && err.message || err).slice(0, 60);
+      sh.getRange(row, 15).setValue('NO: ' + res.email);
+    }
+    results.push(res);
+  });
+  return results;
+}
+
+// ── Menu 'Certificati' in the catalogue sheet: check, resend, 'ready for pickup', mark as used ──
+function onOpen() {
+  try {
+    SpreadsheetApp.getUi().createMenu('Certificati')
+      .addItem('Verifica / segna come usato…', 'menuVerifyCert')
+      .addItem('Reinvia email al cliente…', 'menuResendCert')
+      .addItem('Avvisa: pronto per il ritiro…', 'menuReadyCert')
+      .addItem('Apri elenco certificati', 'menuOpenCerts')
+      .addToUi();
+  } catch (err) { /* no UI (trigger or API call) */ }
+}
+
+function askCertNumber_(title) {
+  var ui = SpreadsheetApp.getUi();
+  var r = ui.prompt(title, 'Numero del certificato (es. CD-7K3QX9):', ui.ButtonSet.OK_CANCEL);
+  if (r.getSelectedButton() !== ui.Button.OK) return null;
+  var n = String(r.getResponseText()).trim().toUpperCase();
+  if (!CERT_NO_RE.test(n)) { ui.alert('Numero non valido.'); return null; }
+  return n;
+}
+
+function findCert_(number) {
+  var sh = certTab_(ordersSpreadsheet_(false));
+  var data = sh.getDataRange().getValues();
+  for (var i = 1; i < data.length; i++) {
+    if (String(data[i][0]) === number) {
+      var o = {};
+      CERT_HEADERS.forEach(function (h, k) { o[h] = data[i][k]; });
+      return { sh: sh, row: i + 1, rec: o };
+    }
+  }
+  return null;
+}
+
+function certFromRec_(rec) {
+  return { number: rec.numero, id: rec.item_id, recipient: rec.destinatario, from: rec.mittente, wishes: rec.dedica, email: rec.email_acquirente,
+    persons: rec.persone, locale: LOCALES.indexOf(rec.lingua) >= 0 ? rec.lingua : 'it', valid_until: String(rec.valido_fino) };
+}
+
+function menuVerifyCert() {
+  var ui = SpreadsheetApp.getUi();
+  var n = askCertNumber_('Verifica certificato');
+  if (!n) return;
+  var f = findCert_(n);
+  if (!f) { ui.alert('Certificato ' + n + ' NON trovato.'); return; }
+  var r = f.rec;
+  var info = 'Numero: ' + n + '\nStato: ' + r.stato + '\nDestinatario: ' + r.destinatario + '\nPersone: ' + r.persone + '\nValido fino al: ' + r.valido_fino + '\nFormato: ' + r.formato;
+  if (r.stato === 'usato') { ui.alert('GIA\' USATO', info, ui.ButtonSet.OK); return; }
+  if (r.stato === 'pagato') info += '\n\n(ATTENZIONE: la carta stampata non risulta ancora consegnata)';
+  var a = ui.alert('Certificato valido', info + '\n\nSegnarlo come USATO?', ui.ButtonSet.YES_NO);
+  if (a === ui.Button.YES) { f.sh.getRange(f.row, 4).setValue('usato'); ui.alert('Segnato come usato.'); }
+}
+
+function menuResendCert() {
+  var ui = SpreadsheetApp.getUi();
+  var n = askCertNumber_('Reinvia email');
+  if (!n) return;
+  var f = findCert_(n);
+  if (!f) { ui.alert('Certificato ' + n + ' NON trovato.'); return; }
+  var c = certFromRec_(f.rec);
+  try {
+    if (f.rec.formato === 'stampata') sendCertMail_(c, 'P', null);
+    else {
+      var m = String(f.rec.link_pdf).match(/[-\w]{25,}/);
+      var blob = m ? DriveApp.getFileById(m[0]).getBlob() : null;
+      if (!blob) { ui.alert('PDF non trovato nella cartella Drive.'); return; }
+      sendCertMail_(c, 'E', blob);
+    }
+    ui.alert('Email inviata a ' + c.email + '.');
+  } catch (err) { ui.alert('Invio non riuscito: ' + err); }
+}
+
+function menuReadyCert() {
+  var ui = SpreadsheetApp.getUi();
+  var n = askCertNumber_('Pronto per il ritiro');
+  if (!n) return;
+  var f = findCert_(n);
+  if (!f) { ui.alert('Certificato ' + n + ' NON trovato.'); return; }
+  if (f.rec.formato !== 'stampata') { ui.alert('Questo certificato e\' elettronico: non serve il ritiro.'); return; }
+  try {
+    sendCertMail_(certFromRec_(f.rec), 'R', null);
+    f.sh.getRange(f.row, 4).setValue('pronto per il ritiro');
+    ui.alert('Avviso inviato a ' + f.rec.email_acquirente + '. Stato: pronto per il ritiro.');
+  } catch (err) { ui.alert('Invio non riuscito: ' + err); }
+}
+
+function menuOpenCerts() {
+  var url = certTab_(ordersSpreadsheet_(false)).getParent().getUrl();
+  SpreadsheetApp.getUi().alert('Elenco certificati (foglio Certificati_Emessi):\n' + url);
+}
+
 function doGet() {
   return out_({ ok: true, script: 'ceramicsdoronina-catalogue', version: VERSION });
 }
@@ -616,6 +860,13 @@ function authorize() {
   Object.keys(ORDER_TABS).forEach(function (kind) {
     ensureOrderTab_(target, ORDER_TABS[kind]); // the three tabs exist, with their header, before the first order
   });
+  try {
+    certTab_(target); // v13: the tab Certificati_Emessi
+    DriveApp.getRootFolder(); // asks for the Drive permission (PDF folder) ...
+    GmailApp.getAliases(); // ... and the Gmail one (certificate e-mails)
+  } catch (err) {
+    Logger.log('Certificates setup incomplete: ' + err);
+  }
   removeDefaultSheet_(target); // the empty Foglio1 / Sheet1 of the new file
   return CalendarApp.getDefaultCalendar().getName();
 }
