@@ -396,7 +396,6 @@ function buildSessionParams({ items, locale, catalogue, siteUrl, now = Date.now,
     if (c.wishes) params.metadata[`gc_${n}_wish`] = c.wishes;
     params.metadata[`gc_${n}_mail`] = c.email;
   });
-  if (certificates.length) params.customer_email = certificates[0].email;
   if (consents) {
     // Evidence kept by Stripe with the session and copied by the webhook into the private orders tabs.
     params.metadata.privacy_accepted = "1";
