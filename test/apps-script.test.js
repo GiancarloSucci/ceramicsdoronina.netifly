@@ -123,7 +123,7 @@ test("marks vases and books seats in one call (v2 reply)", () => {
   const s = fresh();
   const r = script(s)({ secret: "S", session_id: "cs_1", ids: ["v3"], bookings: [{ id: "mc1", seats: 2 }, { id: "mc2", seats: 2 }, { id: "nope", seats: 1 }] });
   assert.deepEqual(r, {
-    ok: true, version: 15, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
+    ok: true, version: 16, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
     booked: [
       { id: "mc1", seats: 2, booked_after: 2, total: 8, overbooked: false, duplicate: false, calendar: SKIP }, // blank seats_booked = 0
       { id: "mc2", seats: 2, booked_after: 5, total: 4, overbooked: true, duplicate: false, calendar: SKIP }, // recorded anyway
@@ -161,7 +161,7 @@ test("blank seats_total (or no column) means unlimited: total null, never overbo
   const text = { ...fresh(), Masterclass: [["id", "seats_total", "seats_booked"], ["mc1", "many", 5]] };
   assert.deepEqual([script(text)({ secret: "S", session_id: "cs_3", ids: [], bookings: [{ id: "mc1", seats: 1 }] }).booked[0].total], [null], "non-numeric cell: unknown");
   const v = script(fresh())({ secret: "S", ids: ["v1"] });
-  assert.deepEqual(v, { ok: true, version: 15, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
+  assert.deepEqual(v, { ok: true, version: 16, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
 });
 
 test("limited seats_total above 8 and seats 20 work; seats up to 999 are valid, 1000 is rejected", () => {
@@ -396,7 +396,7 @@ test("calendar: no customer data in Ordini or in the reply", () => {
 
 test("doGet names the deployed contract version and nothing else (no secret, no sheet data)", () => {
   const r = script(fresh(), "TOPSECRET").get();
-  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 15 });
+  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 16 });
 });
 
 // ---- order log (contract v4): private tabs per kind in a SEPARATE spreadsheet, full customer record, four consents ----
@@ -706,4 +706,62 @@ test("standard workshops: a weekday that is not Fri/Sat/Sun, an impossible date 
   const r = script(s)({ secret: "S", session_id: "cs_1", ids: [], bookings: [{ id: "sh-20261209", seats: 1 }, { id: "sh-20261331", seats: 1 }, { id: "sx-20261211", seats: 1 }] });
   assert.deepEqual(r.booked, []);
   assert.equal(s.Masterclass.length, 1);
+});
+
+// ---- admin editing (v16) ----
+const catSheets = () => ({
+  Vasi: [["id", "name_it", "price_new", "venduto", "shopify_variant_id"], ["v1", "Ciotola", "60", "no", "SECRET-VARIANT"]],
+  Masterclass: [["id", "name_it", "seats_total", "seats_booked", "price_1", "date", "time"], ["mc1", "Prova", 6, 2, 45, "", ""]],
+});
+const adm = (extra = {}) => ({ props: { ORDERS_SPREADSHEET_ID: "ord1" }, others: { ord1: {} }, ...extra });
+
+test("admin_save: validated write of whitelisted fields only; create / update / errors; every change is logged with who did it", () => {
+  const s = catSheets();
+  const call = script(s, "S", adm());
+  assert.deepEqual(call({ secret: "S", action: "admin_save", tab: "vasi", id: "v1", fields: { price_new: "70,5", name_it: "Ciotola blu" }, actor: "a@b.it" }), { ok: true, version: 16, id: "v1", created: false });
+  assert.deepEqual(s.Vasi[1].slice(0, 4), ["v1", "Ciotola blu", 70.5, "no"]);
+  assert.equal(s.Vasi[1][4], "SECRET-VARIANT", "other columns untouched");
+  const err = (f, over = {}) => call({ secret: "S", action: "admin_save", tab: "vasi", id: "v1", fields: f, actor: "a@b.it", ...over });
+  assert.equal(err({ price_new: "abc" }).error, "bad_value");
+  assert.equal(err({ price_new: "-5" }).error, "bad_value");
+  assert.equal(err({ venduto: "forse" }).error, "bad_value");
+  assert.equal(err({ shopify_variant_id: "x" }).error, "bad_field", "not editable from the page");
+  assert.equal(err({ id: "x" }).error, "bad_field");
+  assert.equal(err({}).error, "no_fields");
+  assert.equal(err({ name_it: "x" }, { id: "v9" }).error, "not_found");
+  assert.equal(err({ name_it: "x" }, { tab: "nope" }).error, "bad_tab");
+  assert.equal(err({ name_it: "=HYPERLINK(1)" }).ok, true);
+  assert.equal(s.Vasi[1][1], "'=HYPERLINK(1)", "no formula injection");
+  // create
+  const made = call({ secret: "S", action: "admin_save", tab: "vasi", id: "v2", create: true, fields: { name_it: "Nuova", price_new: "30" }, actor: "a@b.it" });
+  assert.deepEqual([made.ok, made.created], [true, true]);
+  assert.deepEqual(s.Vasi[2].slice(0, 3), ["v2", "Nuova", 30]);
+  assert.equal(call({ secret: "S", action: "admin_save", tab: "vasi", id: "v2", create: true, fields: { name_it: "x" }, actor: "a@b.it" }).error, "id_exists");
+  assert.equal(call({ secret: "S", action: "admin_save", tab: "vasi", id: "zzz", create: true, fields: { name_it: "x" }, actor: "a@b.it" }).error, "bad_new_id");
+  assert.equal(call({ secret: "S", action: "admin_save", tab: "masterclass", id: "mc1", fields: { seats_booked: "9" }, actor: "a@b.it" }).error, "bad_field", "seats booked are written by the webhook only");
+  assert.equal(call({ secret: "S", action: "admin_save", tab: "masterclass", id: "mc1", fields: { seats_total: "8", date: "2026-12-20", time: "11:00-13:15" }, actor: "a@b.it" }).ok, true);
+  assert.equal(call({ secret: "S", action: "admin_save", tab: "masterclass", id: "mc1", fields: { date: "domani" }, actor: "a@b.it" }).error, "bad_value");
+  assert.equal(call({ secret: "WRONG", action: "admin_save", tab: "vasi", id: "v1", fields: { name_it: "x" } }).error, "forbidden");
+  const log = call.orderTabs().Admin_Log;
+  assert.equal(log[0][1], "utente");
+  assert.ok(log.length >= 4 && log[1][1] === "a@b.it" && /price_new: 60 -> 70.5/.test(log[1][5]));
+});
+
+test("admin_visibility: the column 'visibile' is created on demand; 'no' hides, empty shows; admin_catalogue lists the rows with it", () => {
+  const s = catSheets();
+  const call = script(s, "S", adm());
+  assert.deepEqual(call({ secret: "S", action: "admin_visibility", tab: "vasi", id: "v1", hidden: true, actor: "a@b.it" }), { ok: true, version: 16, id: "v1", hidden: true });
+  assert.deepEqual([s.Vasi[0][5], s.Vasi[1][5]], ["visibile", "no"]);
+  const cat = call({ secret: "S", action: "admin_catalogue" }).catalogue;
+  assert.equal(cat.vasi.rows[0].visibile, "no");
+  assert.ok(!("shopify_variant_id" in cat.vasi.rows[0]), "private columns never leave the script");
+  assert.equal(call({ secret: "S", action: "admin_visibility", tab: "vasi", id: "v1", hidden: false, actor: "a@b.it" }).hidden, false);
+  assert.equal(s.Vasi[1][5], "");
+  assert.equal(call({ secret: "S", action: "admin_visibility", tab: "vasi", id: "v7", hidden: true }).error, "not_found");
+});
+
+test("admin_stats: the compact order lines of all three order tabs", () => {
+  const call = script(catSheets(), "S", adm({ others: { ord1: { Ordini_Vasi: [["data_ora", "session_id", "tipo", "importo_riga", "totale_ordine", "fatt_paese", "sped_paese", "lingua", "nome", "email"], ["2026-12-07T09:00:00.000Z", "s1", "vasi", 60, 60, "IT", "IT", "it", "Mario", "m@x.it"]] } } }));
+  const r = call({ secret: "S", action: "admin_stats" });
+  assert.deepEqual(r.stats, [{ data_ora: "2026-12-07T09:00:00.000Z", session_id: "s1", tipo: "vasi", importo_riga: "60", totale_ordine: "60", fatt_paese: "IT", sped_paese: "IT", lingua: "it" }]);
 });

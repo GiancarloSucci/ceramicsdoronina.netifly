@@ -57,20 +57,20 @@ const TABS = {
   vasi: {
     env: "CATALOGUE_VASI_CSV_URL",
     dir: "images/catalogue/",
-    headers: "id,name_ru,name_it,name_en,short_ru,short_it,short_en,long_ru,long_it,long_en,height,diameter,material,material-en,material-ru,technique,technique-en,technique-ru,finish,finish-en,finish-ru,img1,img2,img3,img4,img5,img6,venduto,price_old,price_new".split(","),
+    headers: "id,name_ru,name_it,name_en,short_ru,short_it,short_en,long_ru,long_it,long_en,height,diameter,material,material-en,material-ru,technique,technique-en,technique-ru,finish,finish-en,finish-ru,img1,img2,img3,img4,img5,img6,venduto,price_old,price_new".split(",").concat(["visibile"]),
     required: ["id", "name_it", "name_en", "name_ru", "img1", "venduto", "price_new"],
   },
   masterclass: {
     env: "CATALOGUE_MASTERCLASS_CSV_URL",
     dir: "images/masterclass/",
-    headers: "id,name_it,name_en,name_ru,short_it,short_en,short_ru,long_it,long_en,long_ru,date,time,level,spots,price,seats_total,seats_booked,img1".split(",").concat(PRICE_COLS),
+    headers: "id,name_it,name_en,name_ru,short_it,short_en,short_ru,long_it,long_en,long_ru,date,time,level,spots,price,seats_total,seats_booked,img1".split(",").concat(PRICE_COLS, ["visibile"]),
     // legacy schema (no price_1 column); the seat schema needs only id, img1, price_1 and one name_*
     required: ["id", "name_it", "name_en", "name_ru", "img1", "spots", "price"],
   },
   certificati: {
     env: "CATALOGUE_CERTIFICATI_CSV_URL",
     dir: "images/certificati/",
-    headers: "id,name_it,name_en,name_ru,short_it,short_en,short_ru,long_it,long_en,long_ru,img1,amount_eur".split(","),
+    headers: "id,name_it,name_en,name_ru,short_it,short_en,short_ru,long_it,long_en,long_ru,img1,amount_eur".split(",").concat(["visibile"]),
     required: ["id", "name_it", "name_en", "name_ru", "img1", "amount_eur"],
   },
 };
@@ -383,6 +383,8 @@ function parseTabCsv(key, text) {
   let total = 0;
   for (const cells of rows.slice(1)) {
     if (cells.every((c) => !c.trim())) continue;
+    // column `visibile` (written by the admin page): "no" hides the row from the shop without deleting it
+    if ("visibile" in idx && /^(no|0|false|nascosto|hidden)$/i.test(String(cells[idx.visibile] || "").trim())) continue;
     total++;
     const obj = {};
     for (const h of headers) obj[h] = String(cells[idx[h]] || "").replace(/\r/g, "");

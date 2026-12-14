@@ -21,8 +21,8 @@ function fetchFake({ allow = [{ email: "viewer@gmail.com", role: "viewer" }] } =
     if (String(url).includes("googleapis.com")) return { ok: true, text: async () => JSON.stringify({ keys: [jwk] }) };
     const body = JSON.parse(opts.body);
     if (body.secret !== "SEC") return { ok: true, text: async () => JSON.stringify({ ok: false, error: "forbidden" }) };
-    if (body.action === "admin_allowlist") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 15, allow }) };
-    if (body.action === "admin_orders") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 15, orders: { vasi: [{ item_id: "v1" }], masterclass: [], certificati: [], emessi: [] } }) };
+    if (body.action === "admin_allowlist") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 16, allow }) };
+    if (body.action === "admin_orders") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 16, orders: { vasi: [{ item_id: "v1" }], masterclass: [], certificati: [], emessi: [] } }) };
     return { ok: true, text: async () => "{}" };
   };
   f.calls = calls;
@@ -84,4 +84,32 @@ test("data with the REAL catalogue reader (snapshot, no sheet links): no crash, 
   assert.equal(r.statusCode, 200, r.body);
   const d = JSON.parse(r.body);
   assert.ok(Array.isArray(d.offers.vasi) && d.offers.vasi.length > 0);
+});
+
+test("save / visibility: admins only, input checked, forwarded to the script with the actor; viewers are read-only", async () => {
+  _reset();
+  const sent = [];
+  const f = async (url, opts) => {
+    if (String(url).includes("googleapis.com")) return { ok: true, text: async () => JSON.stringify({ keys: [jwk] }) };
+    const body = JSON.parse(opts.body);
+    if (body.action === "admin_allowlist") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 16, allow: [{ email: "viewer@gmail.com", role: "viewer" }] }) };
+    sent.push(body);
+    return { ok: true, text: async () => JSON.stringify(body.fields && body.fields.price_new === "bad" ? { ok: false, error: "bad_value", field: "price_new" } : { ok: true, version: 16, id: body.id, created: body.create === true, hidden: body.hidden === true }) };
+  };
+  const h = makeHandler({ env, fetchImpl: f, getCatalogue, now: () => NOW });
+  const tok = async (email) => ({ authorization: `Bearer ${JSON.parse((await h(req("POST", "login", { body: { credential: idToken(email) } }))).body).token}` });
+  const adminH = await tok("boss@gmail.com");
+  const viewerH = await tok("viewer@gmail.com");
+  const post = (action, headers, body) => h(req("POST", action, { headers, body }));
+  assert.equal((await post("save", {}, { tab: "vasi", id: "v1", fields: {} })).statusCode, 401);
+  assert.equal((await post("save", viewerH, { tab: "vasi", id: "v1", fields: { price_new: "10" } })).statusCode, 403, "viewer");
+  assert.equal((await post("save", adminH, { tab: "nope", id: "v1", fields: {} })).statusCode, 400);
+  assert.equal((await post("save", adminH, { tab: "vasi", id: "V 1", fields: {} })).statusCode, 400);
+  const ok = await post("save", adminH, { tab: "vasi", id: "v1", fields: { price_new: "10" } });
+  assert.deepEqual(JSON.parse(ok.body), { ok: true, id: "v1", created: false, hidden: false });
+  assert.deepEqual([sent[0].action, sent[0].actor, sent[0].fields], ["admin_save", "boss@gmail.com", { price_new: "10" }]);
+  const bad = await post("save", adminH, { tab: "vasi", id: "v1", fields: { price_new: "bad" } });
+  assert.deepEqual([bad.statusCode, JSON.parse(bad.body).error, JSON.parse(bad.body).field], [400, "bad_value", "price_new"]);
+  const hid = await post("visibility", adminH, { tab: "vasi", id: "v1", hidden: true });
+  assert.equal(JSON.parse(hid.body).hidden, true);
 });

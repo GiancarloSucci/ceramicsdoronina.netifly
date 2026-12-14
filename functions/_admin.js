@@ -92,4 +92,67 @@ function roleFor(email, env, extra) {
   return row && ROLES.includes(row.role) ? row.role : null;
 }
 
-module.exports = { verifyGoogleIdToken, signSession, verifySession, parseAdminEmails, roleFor, SESSION_TTL_MS, ROLES, _resetCerts };
+// ---- revenue and analytics ----
+// rows: [{data_ora, session_id, tipo, importo_riga, totale_ordine, fatt_paese, sped_paese, lingua}] (one per order line, from the
+// private order tabs). Revenue of an order = its total (`totale_ordine`: after discounts, with shipping), counted ONCE per session;
+// the amount by type is the sum of the line amounts. Buckets use Europe/Rome dates: week (ISO, Monday first), month, year.
+const euros = (v) => { const n = Number(String(v == null ? "" : v).replace(",", ".")); return Number.isFinite(n) ? n : 0; };
+const ROME = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Rome", year: "numeric", month: "2-digit", day: "2-digit" });
+function romeParts(ms) { const p = Object.fromEntries(ROME.formatToParts(new Date(ms)).map((x) => [x.type, x.value])); return { y: +p.year, m: +p.month, d: +p.day }; }
+function isoWeekKey({ y, m, d }) {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 6) % 7) + 3); // the Thursday of this week decides the year
+  const jan4 = new Date(Date.UTC(t.getUTCFullYear(), 0, 4));
+  const week = 1 + Math.round(((t - jan4) / 86400000 - 3 + ((jan4.getUTCDay() + 6) % 7)) / 7);
+  return `${t.getUTCFullYear()}-W${String(week).padStart(2, "0")}`;
+}
+function bucketKeys(ms) {
+  const p = romeParts(ms);
+  return { week: isoWeekKey(p), month: `${p.y}-${String(p.m).padStart(2, "0")}`, year: String(p.y) };
+}
+
+function aggregateStats(rows, now = Date.now()) {
+  const sessions = new Map(); // session -> {ms, total, country, types:{}}
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const ms = Date.parse(r.data_ora);
+    const sid = String(r.session_id || "");
+    if (!sid || !Number.isFinite(ms)) continue;
+    let s = sessions.get(sid);
+    if (!s) { s = { ms, total: 0, country: String(r.fatt_paese || r.sped_paese || "").trim().toUpperCase().slice(0, 2) || "?", lang: String(r.lingua || "").trim().toLowerCase().slice(0, 2) || "?", types: {} }; sessions.set(sid, s); }
+    s.total = Math.max(s.total, euros(r.totale_ordine));
+    const t = String(r.tipo || "?").trim().toLowerCase().slice(0, 20) || "?";
+    s.types[t] = (s.types[t] || 0) + euros(r.importo_riga);
+  }
+  const periods = { week: new Map(), month: new Map(), year: new Map() };
+  const add = (kind, key, s) => {
+    let b = periods[kind].get(key);
+    if (!b) { b = { key, revenue: 0, orders: 0, byType: {}, byCountry: {} }; periods[kind].set(key, b); }
+    b.revenue += s.total; b.orders += 1;
+    for (const [t, a] of Object.entries(s.types)) b.byType[t] = (b.byType[t] || 0) + a;
+    const c = (b.byCountry[s.country] = b.byCountry[s.country] || { amount: 0, orders: 0 });
+    c.amount += s.total; c.orders += 1;
+  };
+  let revenue = 0;
+  for (const s of sessions.values()) {
+    const k = bucketKeys(s.ms);
+    add("week", k.week, s); add("month", k.month, s); add("year", k.year, s);
+    revenue += s.total;
+  }
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const out = (kind, keep) => [...periods[kind].values()].sort((a, b) => (a.key < b.key ? 1 : -1)).slice(0, keep).map((b) => ({
+    key: b.key, revenue: r2(b.revenue), orders: b.orders,
+    byType: Object.fromEntries(Object.entries(b.byType).map(([t, a]) => [t, r2(a)])),
+    byCountry: Object.fromEntries(Object.entries(b.byCountry).map(([c, v]) => [c, { amount: r2(v.amount), orders: v.orders }])),
+  }));
+  const now_ = bucketKeys(now);
+  const cur = (kind, key) => { const b = periods[kind].get(key); return { revenue: r2(b ? b.revenue : 0), orders: b ? b.orders : 0 }; };
+  return {
+    currency: "EUR",
+    total: { revenue: r2(revenue), orders: sessions.size },
+    thisWeek: cur("week", now_.week), thisMonth: cur("month", now_.month), thisYear: cur("year", now_.year),
+    periods: { week: out("week", 26), month: out("month", 24), year: out("year", 10) },
+  };
+}
+
+module.exports = {
+  aggregateStats, verifyGoogleIdToken, signSession, verifySession, parseAdminEmails, roleFor, SESSION_TTL_MS, ROLES, _resetCerts };

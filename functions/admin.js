@@ -32,7 +32,7 @@ async function callScript(env, fetchImpl, payload) {
     signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS),
   });
   const body = JSON.parse(await res.text());
-  if (!body || body.ok !== true || typeof body.version !== "number" || body.version < 15) throw new Error("script_outdated");
+  if (!body || body.ok !== true || typeof body.version !== "number" || body.version < 16) throw new Error("script_outdated");
   return body;
 }
 
@@ -103,18 +103,45 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
       try {
         const cat = await getCatalogue({ fetchImpl, now, env }); // `now` is the clock FUNCTION getCatalogue expects
         const rows = (tab, kind) => (cat.tabs && cat.tabs[tab] ? cat.tabs[tab].rows : Object.entries(cat.items || {}).filter(([, v]) => v.type === kind).map(([id, v]) => ({ id, name_it: v.name_it, price: (v.priceCents || 0) / 100, venduto: v.sold ? "si" : "no" })));
-        let orders = null;
-        try { orders = (await callScript(env, fetchImpl, { action: "admin_orders" })).orders; } catch (err) { log("warn", { event: "admin_orders_unavailable", reason: safeText(err && err.message, 40) }); }
+        const tryScript = async (payload, field) => { try { return (await callScript(env, fetchImpl, payload))[field]; } catch (err) { log("warn", { event: "admin_script_unavailable", action: payload.action, reason: safeText(err && err.message, 40) }); return null; } };
+        const [orders, statRows, catalogue] = await Promise.all([tryScript({ action: "admin_orders" }, "orders"), tryScript({ action: "admin_stats" }, "stats"), tryScript({ action: "admin_catalogue" }, "catalogue")]);
         return json(200, {
           user: { email: sess.email, role },
           sources: cat.sources || null,
           offers: { vasi: rows("vasi", "physical"), masterclass: rows("masterclass", "masterclass"), certificati: rows("certificati", "digital") },
           standard: Array.isArray(cat.standard) ? cat.standard.slice(0, 300) : [],
+          catalogue, // all rows of the three tabs incl. hidden ones (null: the script is older than version 16)
+          stats: statRows ? admin.aggregateStats(statRows, t) : null,
+          canEdit: role === "admin" && Boolean(catalogue),
           orders,
         });
       } catch (err) {
         log("error", { event: "admin_data_failed", message: safeText(err && err.message, 120) });
         return json(500, { error: "server_error" });
+      }
+    }
+    if ((action === "save" || action === "visibility") && event.httpMethod === "POST") {
+      const m = /^Bearer (\S+)$/.exec(lower.authorization || "");
+      const sess = m ? admin.verifySession(m[1], env.ADMIN_SESSION_SECRET, t) : null;
+      if (!sess) return json(401, { error: "unauthorized" });
+      const role = admin.roleFor(sess.email, env, await sheetAllowlist(env, fetchImpl, t));
+      if (!role) return json(403, { error: "not_authorized" });
+      if (role !== "admin") return json(403, { error: "read_only" });
+      let body;
+      try { body = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body || "", "base64").toString("utf8") : event.body || "{}"); } catch (_) { return json(400, { error: "bad_request" }); }
+      if (!body || !["vasi", "masterclass", "certificati"].includes(body.tab) || typeof body.id !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(body.id)) return json(400, { error: "bad_request" });
+      try {
+        const payload = action === "save"
+          ? { action: "admin_save", tab: body.tab, id: body.id, create: body.create === true, fields: body.fields && typeof body.fields === "object" && !Array.isArray(body.fields) ? body.fields : {}, actor: sess.email }
+          : { action: "admin_visibility", tab: body.tab, id: body.id, hidden: body.hidden === true, actor: sess.email };
+        const res = await fetchImpl(env.CATALOGUE_WRITE_URL, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: env.CATALOGUE_WRITE_SECRET, ...payload }), redirect: "follow", signal: AbortSignal.timeout(SCRIPT_TIMEOUT_MS) });
+        const out = JSON.parse(await res.text());
+        if (out && out.ok === true) { log("info", { event: "admin_edit", action, tab: body.tab, id: body.id }); return json(200, { ok: true, id: out.id, created: out.created === true, hidden: out.hidden === true }); }
+        const code = out && typeof out.error === "string" && /^[a-z_]{1,30}$/.test(out.error) ? out.error : "rejected";
+        return json(400, { error: code, field: typeof out.field === "string" && /^[a-z0-9_-]{1,30}$/.test(out.field) ? out.field : undefined });
+      } catch (err) {
+        log("error", { event: "admin_edit_failed", message: safeText(err && err.message, 120) });
+        return json(502, { error: "script_unavailable" });
       }
     }
     return json(404, { error: "not_found" });

@@ -61,3 +61,24 @@ test("allowlist: ADMIN_EMAILS always admin; sheet rows give admin or viewer; oth
   assert.equal(a.roleFor("", env, extra), null);
   assert.deepEqual(a.parseAdminEmails("a@b.it; nope, C@D.it"), ["a@b.it", "c@d.it"]);
 });
+
+test("aggregateStats: revenue once per order, by week / month / year, by type and country", () => {
+  const rows = [
+    { data_ora: "2026-12-07T09:00:00.000Z", session_id: "s1", tipo: "vasi", importo_riga: "120", totale_ordine: "164", fatt_paese: "IT", lingua: "it" },
+    { data_ora: "2026-12-07T09:00:00.000Z", session_id: "s1", tipo: "certificati", importo_riga: "44", totale_ordine: "164", fatt_paese: "IT", lingua: "it" },
+    { data_ora: "2026-12-13T09:00:00.000Z", session_id: "s2", tipo: "masterclass", importo_riga: "45,00", totale_ordine: "45", fatt_paese: "DE", lingua: "en" },
+    { data_ora: "2026-01-05T09:00:00.000Z", session_id: "s3", tipo: "vasi", importo_riga: 80, totale_ordine: 80, fatt_paese: "", sped_paese: "FR" },
+    { data_ora: "garbage", session_id: "s4", tipo: "vasi", importo_riga: 1, totale_ordine: 1 },
+    { data_ora: "2026-12-10T09:00:00.000Z", session_id: "", tipo: "vasi", importo_riga: 1, totale_ordine: 1 },
+  ];
+  const s = a.aggregateStats(rows, Date.parse("2026-12-13T10:00:00Z"));
+  assert.deepEqual(s.total, { revenue: 289, orders: 3 });
+  assert.deepEqual(s.thisMonth, { revenue: 209, orders: 2 });
+  assert.deepEqual(s.thisYear, { revenue: 289, orders: 3 });
+  assert.deepEqual(s.thisWeek, { revenue: 209, orders: 2 }, "ISO week 50 = Monday 7 .. Sunday 13 December 2026");
+  assert.equal(s.periods.year[0].key, "2026");
+  const dec = s.periods.month.find((m) => m.key === "2026-12");
+  assert.deepEqual(dec.byType, { vasi: 120, certificati: 44, masterclass: 45 });
+  assert.deepEqual(dec.byCountry, { IT: { amount: 164, orders: 1 }, DE: { amount: 45, orders: 1 } });
+  assert.equal(s.periods.month.find((m) => m.key === "2026-01").byCountry.FR.amount, 80, "falls back to the shipping country");
+});

@@ -81,7 +81,7 @@ var PHONE_COL = 6; // 1-based column of telefono: plain-text format so a leading
 var ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_ITEMS = 30; // cap on ids and on bookings per call
 var MAX_SEATS = 999; // persons in ONE booking (1..999; linear pricing is not limited to 20)
-var VERSION = 15; // Version
+var VERSION = 16; // Version
 
 function doPost(e) {
   var body;
@@ -94,6 +94,10 @@ function doPost(e) {
   if (!secret || !body || body.secret !== secret) return out_({ ok: false, error: 'forbidden' });
   if (body.action === 'admin_allowlist') return out_({ ok: true, version: VERSION, allow: adminAllowlist_() });
   if (body.action === 'admin_orders') return out_({ ok: true, version: VERSION, orders: adminOrders_() });
+  if (body.action === 'admin_stats') return out_({ ok: true, version: VERSION, stats: adminStats_() });
+  if (body.action === 'admin_catalogue') return out_({ ok: true, version: VERSION, catalogue: adminCatalogue_() });
+  if (body.action === 'admin_save') return out_(adminSave_(body));
+  if (body.action === 'admin_visibility') return out_(adminVisibility_(body));
   var ids = body.ids === undefined ? [] : body.ids;
   if (!Array.isArray(ids) || ids.length > MAX_ITEMS || !ids.every(validId_)) return out_({ ok: false, error: 'bad_ids' });
   var bookings = body.bookings === undefined ? [] : body.bookings;
@@ -953,6 +957,192 @@ function adminOrders_() {
   Object.keys(ORDER_TABS).forEach(function (kind) { out[kind] = adminRows_(target.getSheetByName(ORDER_TABS[kind]), ADMIN_ORDER_COLS); });
   out.emessi = adminRows_(target.getSheetByName(CERT_TAB), ADMIN_CERT_COLS);
   return out;
+}
+
+// ── Admin: statistics, catalogue editing (v16) ──
+// admin_stats: every order line (compact) for the revenue / analytics tab.
+var ADMIN_STATS_COLS = ['data_ora', 'session_id', 'tipo', 'importo_riga', 'totale_ordine', 'fatt_paese', 'sped_paese', 'lingua'];
+var ADMIN_STATS_MAX = 20000;
+function adminStats_() {
+  var target = ordersSpreadsheet_(false);
+  var out = [];
+  Object.keys(ORDER_TABS).forEach(function (kind) {
+    var sh = target.getSheetByName(ORDER_TABS[kind]);
+    if (!sh) return;
+    var data = sh.getDataRange().getValues();
+    if (data.length < 2) return;
+    var head = data[0].map(String);
+    var idx = ADMIN_STATS_COLS.map(function (c) { return head.indexOf(c); });
+    for (var i = 1; i < data.length && out.length < ADMIN_STATS_MAX; i++) {
+      var o = {};
+      ADMIN_STATS_COLS.forEach(function (c, k) {
+        var v = idx[k] < 0 ? '' : data[i][idx[k]];
+        o[c] = v instanceof Date ? v.toISOString() : String(v === null || v === undefined ? '' : v).slice(0, 80);
+      });
+      out.push(o);
+    }
+  });
+  return out;
+}
+
+// Catalogue tabs (the bound spreadsheet) and the fields the admin page may write, with their type.
+var CAT_TABS = { vasi: 'Vasi', masterclass: 'Masterclass', certificati: 'Certificati' };
+var T_TEXT = 'text', T_LONG = 'long', T_MONEY = 'money', T_INT = 'int', T_SOLD = 'sold', T_DATE = 'date', T_TIME = 'time', T_IMG = 'img';
+var ADMIN_FIELDS = {
+  vasi: { name_ru: T_TEXT, name_it: T_TEXT, name_en: T_TEXT, short_ru: T_LONG, short_it: T_LONG, short_en: T_LONG, long_ru: T_LONG, long_it: T_LONG, long_en: T_LONG,
+    height: T_TEXT, diameter: T_TEXT, material: T_TEXT, 'material-en': T_TEXT, 'material-ru': T_TEXT, technique: T_TEXT, 'technique-en': T_TEXT, 'technique-ru': T_TEXT,
+    finish: T_TEXT, 'finish-en': T_TEXT, 'finish-ru': T_TEXT, img1: T_IMG, img2: T_IMG, img3: T_IMG, img4: T_IMG, img5: T_IMG, img6: T_IMG, venduto: T_SOLD, price_old: T_MONEY, price_new: T_MONEY },
+  masterclass: { name_it: T_TEXT, name_en: T_TEXT, name_ru: T_TEXT, short_it: T_LONG, short_en: T_LONG, short_ru: T_LONG, long_it: T_LONG, long_en: T_LONG, long_ru: T_LONG,
+    date: T_DATE, time: T_TIME, level: T_TEXT, seats_total: T_INT, price_1: T_MONEY, price_2: T_MONEY, price_3: T_MONEY, price_4: T_MONEY, price_5: T_MONEY, price_6: T_MONEY, price_7: T_MONEY, price_8: T_MONEY, img1: T_IMG },
+  certificati: { name_it: T_TEXT, name_en: T_TEXT, name_ru: T_TEXT, short_it: T_LONG, short_en: T_LONG, short_ru: T_LONG, long_it: T_LONG, long_en: T_LONG, long_ru: T_LONG, img1: T_IMG, amount_eur: T_MONEY }
+};
+var NEW_ID_RE = { vasi: /^v[0-9]{1,5}$/, masterclass: /^mc[0-9]{1,5}$/, certificati: /^gc-[a-z0-9][a-z0-9-]{0,24}$/ };
+var VISIBLE_HEADER = 'visibile';
+var ADMIN_LOG_TAB = 'Admin_Log';
+
+function adminCatSheet_(tab) {
+  if (!CAT_TABS.hasOwnProperty(tab)) return null;
+  return SpreadsheetApp.getActive().getSheetByName(CAT_TABS[tab]);
+}
+
+// All columns the page may show (editable fields, id, seats_booked read-only, visibile), every row, newest sheet order.
+function adminCatalogue_() {
+  var out = {};
+  Object.keys(CAT_TABS).forEach(function (tab) {
+    var sh = adminCatSheet_(tab);
+    if (!sh) { out[tab] = { headers: [], rows: [] }; return; }
+    var data = sh.getDataRange().getDisplayValues();
+    if (!data.length) { out[tab] = { headers: [], rows: [] }; return; }
+    var head = data[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    var shown = ['id'].concat(Object.keys(ADMIN_FIELDS[tab])).concat(tab === 'masterclass' ? ['seats_booked'] : []).concat([VISIBLE_HEADER]).filter(function (h) { return head.indexOf(h) >= 0 || h === VISIBLE_HEADER; });
+    var rows = [];
+    for (var i = 1; i < data.length; i++) {
+      var o = {};
+      var any = false;
+      shown.forEach(function (h) {
+        var k = head.indexOf(h);
+        o[h] = k < 0 ? '' : String(data[i][k]).slice(0, 2000);
+        if (o[h]) any = true;
+      });
+      if (any && o.id) rows.push(o);
+    }
+    out[tab] = { headers: shown, rows: rows };
+  });
+  return out;
+}
+
+// Validates one value of the given type. Returns {ok, value, number?} (number: a numeric cell) or {ok:false}.
+function adminValue_(type, raw) {
+  var v = String(raw === null || raw === undefined ? '' : raw).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]+/g, ' ').trim();
+  if (type === T_TEXT) return v.length <= 300 ? { ok: true, value: v } : { ok: false };
+  if (type === T_LONG) return v.length <= 3000 ? { ok: true, value: v } : { ok: false };
+  if (v === '') return { ok: true, value: '' };
+  if (type === T_MONEY) {
+    var n = Number(v.replace(',', '.'));
+    return isFinite(n) && n >= 0 && n <= 99999 && /^[0-9]+([.,][0-9]{1,2})?$/.test(v) ? { ok: true, value: n, number: true } : { ok: false };
+  }
+  if (type === T_INT) {
+    return /^[0-9]{1,4}$/.test(v) ? { ok: true, value: Number(v), number: true } : { ok: false };
+  }
+  if (type === T_SOLD) { var l = v.toLowerCase(); return l === 'si' || l === 'no' ? { ok: true, value: l } : { ok: false }; }
+  if (type === T_DATE) return /^(\d{1,2}\.\d{1,2}\.\d{4}|\d{4}-\d{2}-\d{2})$/.test(v) ? { ok: true, value: v, text: true } : { ok: false };
+  if (type === T_TIME) return /^([01]?\d|2[0-3]):[0-5]\d(\s*-\s*([01]?\d|2[0-3]):[0-5]\d)?$/.test(v) ? { ok: true, value: v, text: true } : { ok: false };
+  if (type === T_IMG) return v === '-' || /^[A-Za-z0-9_.-]{1,80}\.(jpg|jpeg|png|webp)$/i.test(v) ? { ok: true, value: v } : { ok: false };
+  return { ok: false };
+}
+
+function adminLog_(actor, action, tab, id, details) {
+  try {
+    var target = ordersSpreadsheet_(true);
+    var sh = target.getSheetByName(ADMIN_LOG_TAB) || target.insertSheet(ADMIN_LOG_TAB);
+    if (sh.getLastRow() === 0) { sh.getRange(1, 1, 1, 6).setValues([['data_ora', 'utente', 'azione', 'scheda', 'id', 'dettagli']]); sh.getRange(1, 1, 1, 6).setFontWeight('bold'); sh.setFrozenRows(1); }
+    sh.appendRow([new Date().toISOString(), safeText_(String(actor).slice(0, 120)), action, tab, safeText_(String(id).slice(0, 40)), safeText_(String(details).slice(0, 2000))]);
+  } catch (err) { /* the log never blocks the edit */ }
+}
+
+// admin_save {tab, id, create: boolean, fields: {col: value}, actor}
+function adminSave_(body) {
+  var tab = String(body.tab || '');
+  var sh = adminCatSheet_(tab);
+  if (!sh) return { ok: false, error: 'bad_tab' };
+  var id = String(body.id || '').trim();
+  if (!ID_RE.test(id)) return { ok: false, error: 'bad_id' };
+  if (body.create === true && !NEW_ID_RE[tab].test(id)) return { ok: false, error: 'bad_new_id' };
+  var fields = body.fields && typeof body.fields === 'object' ? body.fields : {};
+  var allowed = ADMIN_FIELDS[tab];
+  var names = Object.keys(fields);
+  if (!names.length || names.length > 40) return { ok: false, error: 'no_fields' };
+  var clean = {};
+  for (var i = 0; i < names.length; i++) {
+    if (!allowed.hasOwnProperty(names[i])) return { ok: false, error: 'bad_field', field: names[i] };
+    var chk = adminValue_(allowed[names[i]], fields[names[i]]);
+    if (!chk.ok) return { ok: false, error: 'bad_value', field: names[i] };
+    clean[names[i]] = chk;
+  }
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var data = sh.getDataRange().getValues();
+    var head = data[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    var idCol = head.indexOf('id');
+    if (idCol < 0) return { ok: false, error: 'bad_columns' };
+    var rowIdx = -1;
+    for (var r = 1; r < data.length; r++) if (String(data[r][idCol]).trim() === id) { rowIdx = r; break; }
+    if (body.create === true && rowIdx >= 0) return { ok: false, error: 'id_exists' };
+    if (body.create !== true && rowIdx < 0) return { ok: false, error: 'not_found' };
+    for (var f = 0; f < names.length; f++) if (head.indexOf(names[f]) < 0) return { ok: false, error: 'missing_column', field: names[f] };
+    var rowNo;
+    if (body.create === true) {
+      var blank = head.map(function (h) { return h === 'id' ? id : ''; });
+      sh.appendRow(blank);
+      rowNo = sh.getLastRow();
+    } else {
+      rowNo = rowIdx + 1;
+    }
+    var changes = [];
+    names.forEach(function (n) {
+      var col = head.indexOf(n) + 1;
+      var cell = sh.getRange(rowNo, col);
+      var old = body.create === true ? '' : String(data[rowIdx][col - 1]);
+      var c = clean[n];
+      if (c.text) cell.setNumberFormat('@'); // dates / times stay text
+      cell.setValue(c.number ? c.value : safeText_(String(c.value)));
+      changes.push(n + ': ' + old.slice(0, 80) + ' -> ' + String(c.value).slice(0, 80));
+    });
+    adminLog_(body.actor || '?', body.create === true ? 'create' : 'update', tab, id, changes.join(' | '));
+    return { ok: true, version: VERSION, id: id, created: body.create === true };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// admin_visibility {tab, id, hidden: boolean, actor}: the column 'visibile' (created at the end when missing); 'no' hides the row from the site.
+function adminVisibility_(body) {
+  var tab = String(body.tab || '');
+  var sh = adminCatSheet_(tab);
+  if (!sh) return { ok: false, error: 'bad_tab' };
+  var id = String(body.id || '').trim();
+  if (!ID_RE.test(id)) return { ok: false, error: 'bad_id' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var data = sh.getDataRange().getValues();
+    var head = data[0].map(function (h) { return String(h).trim().toLowerCase(); });
+    var idCol = head.indexOf('id');
+    if (idCol < 0) return { ok: false, error: 'bad_columns' };
+    var vCol = head.indexOf(VISIBLE_HEADER);
+    if (vCol < 0) { vCol = head.length; sh.getRange(1, vCol + 1).setValue(VISIBLE_HEADER); sh.getRange(1, vCol + 1).setFontWeight('bold'); }
+    for (var r = 1; r < data.length; r++) {
+      if (String(data[r][idCol]).trim() === id) {
+        sh.getRange(r + 1, vCol + 1).setValue(body.hidden === true ? 'no' : '');
+        adminLog_(body.actor || '?', body.hidden === true ? 'hide' : 'show', tab, id, '');
+        return { ok: true, version: VERSION, id: id, hidden: body.hidden === true };
+      }
+    }
+    return { ok: false, error: 'not_found' };
+  } finally {
+    lock.releaseLock();
+  }
 }
 
 function doGet() {

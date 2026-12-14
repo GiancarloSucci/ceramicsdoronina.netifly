@@ -334,3 +334,21 @@ test("markSold: timeout via AbortController is retried then reported", async () 
   assert.deepEqual(r, { ok: false, reason: "timeout" });
   assert.equal(f.calls.length, 3);
 });
+
+test("column `visibile`: a row marked no/nascosto is left out of the shop, empty/si keeps it", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const src = require("../functions/_catalogue-source.js");
+  const text = fs.readFileSync(path.join(__dirname, "fixtures", "catalogue-tab-Vasi.csv"), "utf8");
+  const table = src.parseCsv(text);
+  const base = src.parseTabCsv("vasi", text);
+  const ids = base.rows.map((r) => r.id);
+  const quote = (c) => '"' + String(c).replace(/"/g, '""') + '"';
+  const mark = (value) => table.map((cells, i) => [...cells, i === 0 ? "visibile" : i === 1 ? value : ""].map(quote).join(",")).join("\n");
+  assert.ok(ids.length >= 2);
+  const hidden = src.parseTabCsv("vasi", mark("no"));
+  assert.ok(!hidden.rows.some((r) => r.id === ids[0]) && hidden.rows.length === ids.length - 1);
+  assert.equal(src.parseTabCsv("vasi", mark("nascosto")).rows.length, ids.length - 1);
+  assert.equal(src.parseTabCsv("vasi", mark("si")).rows.length, ids.length);
+  assert.equal(src.parseTabCsv("vasi", mark("")).rows.length, ids.length);
+});
