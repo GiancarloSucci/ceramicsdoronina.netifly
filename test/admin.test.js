@@ -43,7 +43,7 @@ test("login: allowed address gets a session; a stranger is refused; the origin m
   assert.equal(JSON.parse(viewer.body).user.role, "viewer");
   const no = await h(req("POST", "login", { body: { credential: idToken("stranger@gmail.com") } }));
   assert.equal(no.statusCode, 403);
-  assert.ok(!no.body.includes("stranger"));
+  assert.equal(JSON.parse(no.body).signed_in_as, "stranger@gmail.com", "the caller sees which address Google verified");
   const bad = await h(req("POST", "login", { body: { credential: idToken("boss@gmail.com", { aud: "OTHER" }) } }));
   assert.equal(bad.statusCode, 401);
   const evil = await h({ ...req("POST", "login", { body: { credential: idToken("boss@gmail.com") } }), headers: { origin: "https://evil.example" } });

@@ -86,7 +86,7 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         const counts = { env_list: admin.parseAdminEmails(env.ADMIN_EMAILS).length, sheet_list: sheetList.length };
         log("warn", { event: "admin_login_denied", ...counts }); // never the address in the log
         // only counts: they show whether ADMIN_EMAILS is read and whether the sheet answered, never an address
-        return json(403, { error: "not_authorized", reason: "not_listed", ...counts });
+        return json(403, { error: "not_authorized", reason: "not_listed", ...counts, signed_in_as: who.email }); // the address Google verified for the caller himself
       }
       let token;
       try { token = admin.signSession({ email: who.email, role }, env.ADMIN_SESSION_SECRET, t); } catch (_) { return json(500, { error: "server_error", reason: "session_secret_missing_or_short" }); }
