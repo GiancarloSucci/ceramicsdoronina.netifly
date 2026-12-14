@@ -76,7 +76,9 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         who = await admin.verifyGoogleIdToken(body && body.credential, { clientId: env.GOOGLE_CLIENT_ID, fetchImpl, now: t });
       } catch (err) {
         log("warn", { event: "admin_login_failed", reason: safeText(err && err.message, 40) });
-        return json(err && err.message === "not_configured" ? 500 : 401, { error: err && err.message === "not_configured" ? "server_error" : "invalid_login" });
+        const notConfigured = err && err.message === "not_configured";
+        // `reason` is one of our fixed words (bad_audience, expired, ...): it helps the owner to find a setup mistake and reveals nothing
+        return json(notConfigured ? 500 : 401, { error: notConfigured ? "server_error" : "invalid_login", reason: safeText(err && err.message, 40) });
       }
       const role = admin.roleFor(who.email, env, await sheetAllowlist(env, fetchImpl, t));
       if (!role) {
@@ -84,7 +86,7 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         return json(403, { error: "not_authorized" });
       }
       let token;
-      try { token = admin.signSession({ email: who.email, role }, env.ADMIN_SESSION_SECRET, t); } catch (_) { return json(500, { error: "server_error" }); }
+      try { token = admin.signSession({ email: who.email, role }, env.ADMIN_SESSION_SECRET, t); } catch (_) { return json(500, { error: "server_error", reason: "session_secret_missing_or_short" }); }
       log("info", { event: "admin_login_ok", role });
       return json(200, { token, user: { email: who.email, name: who.name, role }, expiresAt: t + admin.SESSION_TTL_MS });
     }
