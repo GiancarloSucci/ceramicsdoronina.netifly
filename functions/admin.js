@@ -80,10 +80,13 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         // `reason` is one of our fixed words (bad_audience, expired, ...): it helps the owner to find a setup mistake and reveals nothing
         return json(notConfigured ? 500 : 401, { error: notConfigured ? "server_error" : "invalid_login", reason: safeText(err && err.message, 40) });
       }
-      const role = admin.roleFor(who.email, env, await sheetAllowlist(env, fetchImpl, t));
+      const sheetList = await sheetAllowlist(env, fetchImpl, t);
+      const role = admin.roleFor(who.email, env, sheetList);
       if (!role) {
-        log("warn", { event: "admin_login_denied" }); // never the address in the log
-        return json(403, { error: "not_authorized" });
+        const counts = { env_list: admin.parseAdminEmails(env.ADMIN_EMAILS).length, sheet_list: sheetList.length };
+        log("warn", { event: "admin_login_denied", ...counts }); // never the address in the log
+        // only counts: they show whether ADMIN_EMAILS is read and whether the sheet answered, never an address
+        return json(403, { error: "not_authorized", reason: "not_listed", ...counts });
       }
       let token;
       try { token = admin.signSession({ email: who.email, role }, env.ADMIN_SESSION_SECRET, t); } catch (_) { return json(500, { error: "server_error", reason: "session_secret_missing_or_short" }); }
