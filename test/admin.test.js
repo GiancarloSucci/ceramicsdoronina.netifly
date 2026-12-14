@@ -74,3 +74,14 @@ test("login rate limit: too many attempts from one client are refused", async ()
   for (let i = 0; i < 14; i++) last = await h(req("POST", "login", { headers: { "x-nf-client-connection-ip": "9.9.9.9" }, body: { credential: "x.y.z" } }));
   assert.equal(last.statusCode, 429);
 });
+
+test("data with the REAL catalogue reader (snapshot, no sheet links): no crash, offers come back", async () => {
+  _reset();
+  const f = fetchFake();
+  const real = makeHandler({ env, fetchImpl: f, now: () => NOW }); // default getCatalogue
+  const login = JSON.parse((await real(req("POST", "login", { body: { credential: idToken("boss@gmail.com") } }))).body);
+  const r = await real(req("GET", "data", { headers: { authorization: `Bearer ${login.token}` } }));
+  assert.equal(r.statusCode, 200, r.body);
+  const d = JSON.parse(r.body);
+  assert.ok(Array.isArray(d.offers.vasi) && d.offers.vasi.length > 0);
+});

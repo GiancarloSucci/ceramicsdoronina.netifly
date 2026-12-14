@@ -101,7 +101,7 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
       const role = admin.roleFor(sess.email, env, await sheetAllowlist(env, fetchImpl, t));
       if (!role) return json(403, { error: "not_authorized" });
       try {
-        const cat = await getCatalogue({ fetchImpl, now: t, env });
+        const cat = await getCatalogue({ fetchImpl, now, env }); // `now` is the clock FUNCTION getCatalogue expects
         const rows = (tab, kind) => (cat.tabs && cat.tabs[tab] ? cat.tabs[tab].rows : Object.entries(cat.items || {}).filter(([, v]) => v.type === kind).map(([id, v]) => ({ id, name_it: v.name_it, price: (v.priceCents || 0) / 100, venduto: v.sold ? "si" : "no" })));
         let orders = null;
         try { orders = (await callScript(env, fetchImpl, { action: "admin_orders" })).orders; } catch (err) { log("warn", { event: "admin_orders_unavailable", reason: safeText(err && err.message, 40) }); }
