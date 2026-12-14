@@ -113,3 +113,31 @@ test("save / visibility: admins only, input checked, forwarded to the script wit
   const hid = await post("visibility", adminH, { tab: "vasi", id: "v1", hidden: true });
   assert.equal(JSON.parse(hid.body).hidden, true);
 });
+
+test("nodates: admin only; reads the cells, plans and writes through the script, with the actor", async () => {
+  _reset();
+  const writes = [];
+  const f = async (url, opts) => {
+    if (String(url).includes("googleapis.com")) return { ok: true, text: async () => JSON.stringify({ keys: [jwk] }) };
+    const body = JSON.parse(opts.body);
+    if (body.action === "admin_allowlist") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 17, allow: [{ email: "viewer@gmail.com", role: "viewer" }] }) };
+    if (body.action === "admin_nodates_read") return { ok: true, text: async () => JSON.stringify({ ok: true, version: 17, cells: [{ r: 2, c: 1, v: "2026-12-25" }] }) };
+    if (body.action === "admin_nodates_write") { writes.push(body); return { ok: true, text: async () => JSON.stringify({ ok: true, version: 17, changed: body.writes.length + body.append.length }) }; }
+    return { ok: true, text: async () => JSON.stringify({ ok: true, version: 17 }) };
+  };
+  const h = makeHandler({ env, fetchImpl: f, getCatalogue, now: () => NOW });
+  const tok = async (email) => ({ authorization: `Bearer ${JSON.parse((await h(req("POST", "login", { body: { credential: idToken(email) } }))).body).token}` });
+  const adminH = await tok("boss@gmail.com"), viewerH = await tok("viewer@gmail.com");
+  const post = (headers, body) => h(req("POST", "nodates", { headers, body }));
+  assert.equal((await post({}, { from: "2026-12-26", blocked: true })).statusCode, 401);
+  assert.equal((await post(viewerH, { from: "2026-12-26", blocked: true })).statusCode, 403);
+  assert.equal((await post(adminH, { from: "26/12/2026", blocked: true })).statusCode, 400);
+  assert.equal((await post(adminH, { from: "2026-12-27", to: "2026-12-26", blocked: true })).statusCode, 400);
+  const ok = await post(adminH, { from: "2026-12-26", to: "2026-12-27", blocked: true });
+  assert.deepEqual(JSON.parse(ok.body), { ok: true, changed: 1 });
+  assert.deepEqual([writes[0].append, writes[0].actor], [["2026-12-26 - 2026-12-27"], "boss@gmail.com"]);
+  const un = await post(adminH, { from: "2026-12-25", blocked: false });
+  assert.deepEqual(writes[1].writes, [{ r: 2, c: 1, v: "" }]);
+  assert.equal(JSON.parse(un.body).changed, 1);
+  assert.deepEqual(JSON.parse((await post(adminH, { from: "2026-12-30", blocked: false })).body), { ok: true, changed: 0 });
+});

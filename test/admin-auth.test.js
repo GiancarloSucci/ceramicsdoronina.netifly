@@ -82,3 +82,30 @@ test("aggregateStats: revenue once per order, by week / month / year, by type an
   assert.deepEqual(dec.byCountry, { IT: { amount: 164, orders: 1 }, DE: { amount: 45, orders: 1 } });
   assert.equal(s.periods.month.find((m) => m.key === "2026-01").byCountry.FR.amount, 80, "falls back to the shipping country");
 });
+
+test("DateNoWorkshop planner: block appends only new days; unblock rewrites the cells that contain them (ranges are split)", () => {
+  const cells = [{ r: 2, c: 1, v: "Friday, December 25, 2026" }, { r: 3, c: 1, v: "2027-01-08 - 2027-01-12" }, { r: 4, c: 1, v: "15.01.2027" }];
+  assert.deepEqual([...a.blockedFromCells(cells)].sort(), ["20261225", "20270108", "20270109", "20270110", "20270111", "20270112", "20270115"]);
+  // block a range: only the days not yet blocked, compressed
+  assert.deepEqual(a.planNoDates(cells, a.daysBetween("2026-12-24", "2026-12-27"), true), { writes: [], append: ["2026-12-24", "2026-12-26 - 2026-12-27"] });
+  assert.deepEqual(a.planNoDates(cells, a.daysBetween("2026-12-25", "2026-12-25"), true), { writes: [], append: [] });
+  // unblock one day: the single-date cell is cleared
+  assert.deepEqual(a.planNoDates(cells, ["20261225"], false), { writes: [{ r: 2, c: 1, v: "" }], append: [] });
+  // unblock the middle of a range: split in two (the first part stays in the cell, the second is appended)
+  assert.deepEqual(a.planNoDates(cells, ["20270110"], false), { writes: [{ r: 3, c: 1, v: "2027-01-08 - 2027-01-09" }], append: ["2027-01-11 - 2027-01-12"] });
+  // unblock an end
+  assert.deepEqual(a.planNoDates(cells, ["20270108"], false), { writes: [{ r: 3, c: 1, v: "2027-01-09 - 2027-01-12" }], append: [] });
+  // nothing to unblock
+  assert.deepEqual(a.planNoDates(cells, ["20260101"], false), { writes: [], append: [] });
+  assert.equal(a.daysBetween("2026-12-27", "2026-12-24"), null);
+  assert.equal(a.daysBetween("2026-01-01", "2027-06-01"), null, "longer than 120 days");
+});
+
+test("workshopDates: all Fri/Sat/Sun of the horizon with the blocked flag", () => {
+  const cells = [{ r: 2, c: 1, v: "2026-12-18" }];
+  const list = a.workshopDates(cells, Date.parse("2026-12-14T10:00:00Z"));
+  assert.equal(list[0].date, "2026-12-18");
+  assert.equal(list[0].blocked, true);
+  assert.deepEqual(list.slice(1, 3).map((x) => [x.date, x.blocked]), [["2026-12-19", false], ["2026-12-20", false]]);
+  assert.ok(list.every((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.date)));
+});

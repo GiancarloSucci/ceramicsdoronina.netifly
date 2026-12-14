@@ -104,7 +104,7 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         const cat = await getCatalogue({ fetchImpl, now, env }); // `now` is the clock FUNCTION getCatalogue expects
         const rows = (tab, kind) => (cat.tabs && cat.tabs[tab] ? cat.tabs[tab].rows : Object.entries(cat.items || {}).filter(([, v]) => v.type === kind).map(([id, v]) => ({ id, name_it: v.name_it, price: (v.priceCents || 0) / 100, venduto: v.sold ? "si" : "no" })));
         const tryScript = async (payload, field) => { try { return (await callScript(env, fetchImpl, payload))[field]; } catch (err) { log("warn", { event: "admin_script_unavailable", action: payload.action, reason: safeText(err && err.message, 40) }); return null; } };
-        const [orders, statRows, catalogue] = await Promise.all([tryScript({ action: "admin_orders" }, "orders"), tryScript({ action: "admin_stats" }, "stats"), tryScript({ action: "admin_catalogue" }, "catalogue")]);
+        const [orders, statRows, catalogue, noCells] = await Promise.all([tryScript({ action: "admin_orders" }, "orders"), tryScript({ action: "admin_stats" }, "stats"), tryScript({ action: "admin_catalogue" }, "catalogue"), tryScript({ action: "admin_nodates_read" }, "cells")]);
         return json(200, {
           user: { email: sess.email, role },
           sources: cat.sources || null,
@@ -113,6 +113,7 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
           catalogue, // all rows of the three tabs incl. hidden ones (null: the script is older than version 16)
           stats: statRows ? admin.aggregateStats(statRows, t) : null,
           canEdit: role === "admin" && Boolean(catalogue),
+          workshopDates: Array.isArray(noCells) ? admin.workshopDates(noCells, t) : null, // all offered Fri/Sat/Sun dates with their state (null: script older than 17)
           orders,
         });
       } catch (err) {
@@ -120,6 +121,33 @@ function makeHandler({ env = process.env, fetchImpl = globalThis.fetch, getCatal
         return json(500, { error: "server_error" });
       }
     }
+    if (action === "nodates" && event.httpMethod === "POST") {
+      const m = /^Bearer (\S+)$/.exec(lower.authorization || "");
+      const sess = m ? admin.verifySession(m[1], env.ADMIN_SESSION_SECRET, t) : null;
+      if (!sess) return json(401, { error: "unauthorized" });
+      const role = admin.roleFor(sess.email, env, await sheetAllowlist(env, fetchImpl, t));
+      if (!role) return json(403, { error: "not_authorized" });
+      if (role !== "admin") return json(403, { error: "read_only" });
+      let body;
+      try { body = JSON.parse(event.isBase64Encoded ? Buffer.from(event.body || "", "base64").toString("utf8") : event.body || "{}"); } catch (_) { return json(400, { error: "bad_request" }); }
+      const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+      if (!body || !isoDate.test(body.from || "") || (body.to !== undefined && !isoDate.test(body.to || "")) || typeof body.blocked !== "boolean") return json(400, { error: "bad_request" });
+      const days = admin.daysBetween(body.from, body.to || body.from);
+      if (!days) return json(400, { error: "bad_range" });
+      try {
+        const cells = (await callScript(env, fetchImpl, { action: "admin_nodates_read" })).cells;
+        if (!Array.isArray(cells)) return json(502, { error: "script_outdated" });
+        const plan = admin.planNoDates(cells, days, body.blocked);
+        if (!plan.writes.length && !plan.append.length) return json(200, { ok: true, changed: 0 });
+        const out = await callScript(env, fetchImpl, { action: "admin_nodates_write", writes: plan.writes, append: plan.append, actor: sess.email });
+        log("info", { event: "admin_nodates", blocked: body.blocked, days: days.length });
+        return json(200, { ok: true, changed: out.changed || 0 });
+      } catch (err) {
+        log("error", { event: "admin_nodates_failed", message: safeText(err && err.message, 120) });
+        return json(502, { error: "script_unavailable" });
+      }
+    }
+
     if ((action === "save" || action === "visibility") && event.httpMethod === "POST") {
       const m = /^Bearer (\S+)$/.exec(lower.authorization || "");
       const sess = m ? admin.verifySession(m[1], env.ADMIN_SESSION_SECRET, t) : null;

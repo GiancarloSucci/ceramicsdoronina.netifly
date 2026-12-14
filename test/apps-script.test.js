@@ -55,6 +55,7 @@ function script(sheets, secret = "S", { props = {}, calendar = fakeCalendar(), o
         getDataRange: () => ({ getValues: () => d.map((r) => r.slice()), getDisplayValues: () => d.map((r) => r.map((c) => (c instanceof Date ? "DATE-OBJECT" : String(c)))) }),
         getRange: (r, c, nr = 1, nc = 1) => ({
           setValue: (v) => { d[r - 1][c - 1] = v; },
+          getDisplayValue: () => String(d[r - 1] && d[r - 1][c - 1] !== undefined ? d[r - 1][c - 1] : ""),
           setValues: (vs) => vs.forEach((row, i) => { while (d.length < r + i) d.push([]); row.forEach((v, j) => { d[r - 1 + i][c - 1 + j] = v; }); }),
           setNumberFormat: (f) => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) m.formats[`${r + i},${c + j}`] = f; },
           setFontWeight: (w) => m.bold.push([r, c, nr, nc, w]),
@@ -123,7 +124,7 @@ test("marks vases and books seats in one call (v2 reply)", () => {
   const s = fresh();
   const r = script(s)({ secret: "S", session_id: "cs_1", ids: ["v3"], bookings: [{ id: "mc1", seats: 2 }, { id: "mc2", seats: 2 }, { id: "nope", seats: 1 }] });
   assert.deepEqual(r, {
-    ok: true, version: 16, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
+    ok: true, version: 17, sheet: "Vasi", marked: ["v3"], oversold: [], orders: NO_ORDER,
     booked: [
       { id: "mc1", seats: 2, booked_after: 2, total: 8, overbooked: false, duplicate: false, calendar: SKIP }, // blank seats_booked = 0
       { id: "mc2", seats: 2, booked_after: 5, total: 4, overbooked: true, duplicate: false, calendar: SKIP }, // recorded anyway
@@ -161,7 +162,7 @@ test("blank seats_total (or no column) means unlimited: total null, never overbo
   const text = { ...fresh(), Masterclass: [["id", "seats_total", "seats_booked"], ["mc1", "many", 5]] };
   assert.deepEqual([script(text)({ secret: "S", session_id: "cs_3", ids: [], bookings: [{ id: "mc1", seats: 1 }] }).booked[0].total], [null], "non-numeric cell: unknown");
   const v = script(fresh())({ secret: "S", ids: ["v1"] });
-  assert.deepEqual(v, { ok: true, version: 16, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
+  assert.deepEqual(v, { ok: true, version: 17, sheet: "Vasi", marked: ["v1"], oversold: [], booked: [], orders: NO_ORDER });
 });
 
 test("limited seats_total above 8 and seats 20 work; seats up to 999 are valid, 1000 is rejected", () => {
@@ -396,7 +397,7 @@ test("calendar: no customer data in Ordini or in the reply", () => {
 
 test("doGet names the deployed contract version and nothing else (no secret, no sheet data)", () => {
   const r = script(fresh(), "TOPSECRET").get();
-  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 16 });
+  assert.deepEqual(r, { ok: true, script: "ceramicsdoronina-catalogue", version: 17 });
 });
 
 // ---- order log (contract v4): private tabs per kind in a SEPARATE spreadsheet, full customer record, four consents ----
@@ -718,7 +719,7 @@ const adm = (extra = {}) => ({ props: { ORDERS_SPREADSHEET_ID: "ord1" }, others:
 test("admin_save: validated write of whitelisted fields only; create / update / errors; every change is logged with who did it", () => {
   const s = catSheets();
   const call = script(s, "S", adm());
-  assert.deepEqual(call({ secret: "S", action: "admin_save", tab: "vasi", id: "v1", fields: { price_new: "70,5", name_it: "Ciotola blu" }, actor: "a@b.it" }), { ok: true, version: 16, id: "v1", created: false });
+  assert.deepEqual(call({ secret: "S", action: "admin_save", tab: "vasi", id: "v1", fields: { price_new: "70,5", name_it: "Ciotola blu" }, actor: "a@b.it" }), { ok: true, version: 17, id: "v1", created: false });
   assert.deepEqual(s.Vasi[1].slice(0, 4), ["v1", "Ciotola blu", 70.5, "no"]);
   assert.equal(s.Vasi[1][4], "SECRET-VARIANT", "other columns untouched");
   const err = (f, over = {}) => call({ secret: "S", action: "admin_save", tab: "vasi", id: "v1", fields: f, actor: "a@b.it", ...over });
@@ -750,7 +751,7 @@ test("admin_save: validated write of whitelisted fields only; create / update / 
 test("admin_visibility: the column 'visibile' is created on demand; 'no' hides, empty shows; admin_catalogue lists the rows with it", () => {
   const s = catSheets();
   const call = script(s, "S", adm());
-  assert.deepEqual(call({ secret: "S", action: "admin_visibility", tab: "vasi", id: "v1", hidden: true, actor: "a@b.it" }), { ok: true, version: 16, id: "v1", hidden: true });
+  assert.deepEqual(call({ secret: "S", action: "admin_visibility", tab: "vasi", id: "v1", hidden: true, actor: "a@b.it" }), { ok: true, version: 17, id: "v1", hidden: true });
   assert.deepEqual([s.Vasi[0][5], s.Vasi[1][5]], ["visibile", "no"]);
   const cat = call({ secret: "S", action: "admin_catalogue" }).catalogue;
   assert.equal(cat.vasi.rows[0].visibile, "no");
@@ -764,4 +765,21 @@ test("admin_stats: the compact order lines of all three order tabs", () => {
   const call = script(catSheets(), "S", adm({ others: { ord1: { Ordini_Vasi: [["data_ora", "session_id", "tipo", "importo_riga", "totale_ordine", "fatt_paese", "sped_paese", "lingua", "nome", "email"], ["2026-12-07T09:00:00.000Z", "s1", "vasi", 60, 60, "IT", "IT", "it", "Mario", "m@x.it"]] } } }));
   const r = call({ secret: "S", action: "admin_stats" });
   assert.deepEqual(r.stats, [{ data_ora: "2026-12-07T09:00:00.000Z", session_id: "s1", tipo: "vasi", importo_riga: "60", totale_ordine: "60", fatt_paese: "IT", sped_paese: "IT", lingua: "it" }]);
+});
+
+test("admin nodates: reads the cells; writes only ISO dates / ranges, only over cells that already have text; logged", () => {
+  const s = { ...catSheets(), DateNoWorkshop: [["data"], ["Friday, December 25, 2026"], ["2027-01-08 - 2027-01-12"]] };
+  const call = script(s, "S", adm());
+  assert.deepEqual(call({ secret: "S", action: "admin_nodates_read" }).cells, [{ r: 1, c: 1, v: "data" }, { r: 2, c: 1, v: "Friday, December 25, 2026" }, { r: 3, c: 1, v: "2027-01-08 - 2027-01-12" }]);
+  const r = call({ secret: "S", action: "admin_nodates_write", writes: [{ r: 2, c: 1, v: "" }, { r: 3, c: 1, v: "2027-01-08 - 2027-01-09" }], append: ["2027-01-11 - 2027-01-12", "2026-12-24"], actor: "a@b.it" });
+  assert.deepEqual([r.ok, r.changed], [true, 4]);
+  assert.deepEqual(s.DateNoWorkshop.map((x) => x[0]), ["data", "", "2027-01-08 - 2027-01-09", "2027-01-11 - 2027-01-12", "2026-12-24"]);
+  const bad = (body) => call({ secret: "S", action: "admin_nodates_write", actor: "a@b.it", ...body }).error;
+  assert.equal(bad({ writes: [{ r: 3, c: 1, v: "=IMPORTXML(1)" }] }), "bad_write");
+  assert.equal(bad({ append: ["25 dicembre"] }), "bad_write");
+  assert.equal(bad({ writes: [{ r: 0, c: 1, v: "" }] }), "bad_write");
+  const before = JSON.stringify(s.DateNoWorkshop);
+  call({ secret: "S", action: "admin_nodates_write", writes: [{ r: 40, c: 1, v: "2027-02-02" }], append: [], actor: "a@b.it" });
+  assert.equal(JSON.stringify(s.DateNoWorkshop), before, "an empty cell is never written by a `write`");
+  assert.match(call.orderTabs().Admin_Log.at(-1)[5], /\+ 2026-12-24/);
 });

@@ -81,7 +81,7 @@ var PHONE_COL = 6; // 1-based column of telefono: plain-text format so a leading
 var ID_RE = /^[a-z][a-z0-9-]{0,31}$/;
 var MAX_ITEMS = 30; // cap on ids and on bookings per call
 var MAX_SEATS = 999; // persons in ONE booking (1..999; linear pricing is not limited to 20)
-var VERSION = 16; // Version
+var VERSION = 17; // Version
 
 function doPost(e) {
   var body;
@@ -97,6 +97,8 @@ function doPost(e) {
   if (body.action === 'admin_stats') return out_({ ok: true, version: VERSION, stats: adminStats_() });
   if (body.action === 'admin_catalogue') return out_({ ok: true, version: VERSION, catalogue: adminCatalogue_() });
   if (body.action === 'admin_save') return out_(adminSave_(body));
+  if (body.action === 'admin_nodates_read') return out_({ ok: true, version: VERSION, cells: adminNoDatesRead_() });
+  if (body.action === 'admin_nodates_write') return out_(adminNoDatesWrite_(body));
   if (body.action === 'admin_visibility') return out_(adminVisibility_(body));
   var ids = body.ids === undefined ? [] : body.ids;
   if (!Array.isArray(ids) || ids.length > MAX_ITEMS || !ids.every(validId_)) return out_({ ok: false, error: 'bad_ids' });
@@ -1140,6 +1142,64 @@ function adminVisibility_(body) {
       }
     }
     return { ok: false, error: 'not_found' };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// ── Admin: the tab DateNoWorkshop (dates without standard workshops) (v17) ──
+var NODATES_TAB = 'DateNoWorkshop';
+var NODATE_VALUE_RE = /^\d{4}-\d{2}-\d{2}( - \d{4}-\d{2}-\d{2})?$/;
+
+// The non-empty cells as displayed: [{r, c, v}] (1-based).
+function adminNoDatesRead_() {
+  var sh = SpreadsheetApp.getActive().getSheetByName(NODATES_TAB);
+  if (!sh) return [];
+  var data = sh.getDataRange().getDisplayValues();
+  var out = [];
+  for (var r = 0; r < data.length && out.length < 2000; r++) {
+    for (var c = 0; c < data[r].length; c++) {
+      var v = String(data[r][c]).trim();
+      if (v) out.push({ r: r + 1, c: c + 1, v: v.slice(0, 120) });
+    }
+  }
+  return out;
+}
+
+// admin_nodates_write {writes: [{r, c, v}], append: [text], actor}: v / text are '' (writes only: clears the cell), 'YYYY-MM-DD' or
+// 'YYYY-MM-DD - YYYY-MM-DD'. A write may only change a cell that already has text. Nothing else can be written to this tab.
+function adminNoDatesWrite_(body) {
+  var writes = Array.isArray(body.writes) ? body.writes : [];
+  var append = Array.isArray(body.append) ? body.append : [];
+  if (writes.length > 200 || append.length > 200) return { ok: false, error: 'too_many' };
+  for (var i = 0; i < writes.length; i++) {
+    var w = writes[i];
+    if (!w || !(w.r >= 1 && w.r <= 5000) || !(w.c >= 1 && w.c <= 50) || typeof w.v !== 'string' || (w.v !== '' && !NODATE_VALUE_RE.test(w.v))) return { ok: false, error: 'bad_write' };
+  }
+  for (var j = 0; j < append.length; j++) if (typeof append[j] !== 'string' || !NODATE_VALUE_RE.test(append[j])) return { ok: false, error: 'bad_write' };
+  var lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    var ss = SpreadsheetApp.getActive();
+    var sh = ss.getSheetByName(NODATES_TAB);
+    if (!sh) { sh = ss.insertSheet(NODATES_TAB); sh.appendRow(['data']); }
+    var changes = [];
+    writes.forEach(function (w) {
+      var cell = sh.getRange(w.r, w.c);
+      var old = String(cell.getDisplayValue());
+      if (!old.trim()) return;
+      cell.setNumberFormat('@');
+      cell.setValue(w.v);
+      changes.push(old.slice(0, 60) + ' -> ' + (w.v || '(vuoto)'));
+    });
+    append.forEach(function (t) {
+      sh.appendRow([t]);
+      sh.getRange(sh.getLastRow(), 1).setNumberFormat('@');
+      sh.getRange(sh.getLastRow(), 1).setValue(t);
+      changes.push('+ ' + t);
+    });
+    if (changes.length) adminLog_(body.actor || '?', 'nodates', NODATES_TAB, '', changes.join(' | '));
+    return { ok: true, version: VERSION, changed: changes.length };
   } finally {
     lock.releaseLock();
   }

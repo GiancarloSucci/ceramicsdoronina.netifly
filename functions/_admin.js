@@ -4,6 +4,7 @@
 // (RS256 signature against Google's published keys, issuer, audience = our client id, expiry, email_verified), looks the
 // address up in the allowlist and answers with a short-lived signed session token (HMAC-SHA256, ADMIN_SESSION_SECRET).
 const crypto = require("crypto");
+const standard = require("./_standard.js");
 
 const GOOGLE_CERTS_URL = "https://www.googleapis.com/oauth2/v3/certs";
 const ISSUERS = ["https://accounts.google.com", "accounts.google.com"];
@@ -154,5 +155,72 @@ function aggregateStats(rows, now = Date.now()) {
   };
 }
 
+// ---- tab DateNoWorkshop: which dates are blocked, and the edits that block / unblock dates ----
+// cells: [{r, c, v}] = the non-empty cells of the tab (1-based row / column, as displayed). Dates are "YYYYMMDD" internally.
+const iso = (k) => `${k.slice(0, 4)}-${k.slice(4, 6)}-${k.slice(6)}`;
+const keyOfMs = (t) => { const x = new Date(t); return `${x.getUTCFullYear()}${String(x.getUTCMonth() + 1).padStart(2, "0")}${String(x.getUTCDate()).padStart(2, "0")}`; };
+const msOfKey = (k) => Date.UTC(+k.slice(0, 4), +k.slice(4, 6) - 1, +k.slice(6), 12);
+
+function blockedFromCells(cells) {
+  const out = new Set();
+  for (const c of cells || []) for (const k of standard.datesIn(c.v)) out.add(k);
+  return out;
+}
+
+// sorted keys -> ["YYYY-MM-DD", "YYYY-MM-DD - YYYY-MM-DD", ...] (consecutive days become a range)
+function compressDates(keys) {
+  const sorted = [...new Set(keys)].sort();
+  const out = [];
+  let i = 0;
+  while (i < sorted.length) {
+    let j = i;
+    while (j + 1 < sorted.length && msOfKey(sorted[j + 1]) - msOfKey(sorted[j]) === 864e5) j++;
+    out.push(i === j ? iso(sorted[i]) : `${iso(sorted[i])} - ${iso(sorted[j])}`);
+    i = j + 1;
+  }
+  return out;
+}
+
+function daysBetween(fromIso, toIso) {
+  const a = Date.parse(`${fromIso}T12:00:00Z`), b = Date.parse(`${toIso}T12:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || b < a || (b - a) / 864e5 > 120) return null;
+  const out = [];
+  for (let t = a; t <= b; t += 864e5) out.push(keyOfMs(t));
+  return out;
+}
+
+// Returns {writes: [{r, c, v}], append: [text]}: to BLOCK, the days not yet blocked are appended as new rows; to UNBLOCK, every cell
+// that contains one of the days is rewritten with the days that remain (a range is split), the extra pieces are appended.
+function planNoDates(cells, dayKeys, blocked) {
+  const wanted = new Set(dayKeys);
+  if (blocked) {
+    const already = blockedFromCells(cells);
+    return { writes: [], append: compressDates(dayKeys.filter((k) => !already.has(k))) };
+  }
+  const writes = [], append = [];
+  for (const c of cells || []) {
+    const ds = standard.datesIn(c.v);
+    if (!ds.some((k) => wanted.has(k))) continue;
+    const parts = compressDates(ds.filter((k) => !wanted.has(k)));
+    writes.push({ r: c.r, c: c.c, v: parts.length ? parts[0] : "" });
+    append.push(...parts.slice(1));
+  }
+  return { writes, append };
+}
+
+// all the Fri/Sat/Sun dates offered in the next days, with their blocked state: [{date, blocked}]
+function workshopDates(cells, nowMs) {
+  const blocked = blockedFromCells(cells);
+  const seen = new Set();
+  const out = [];
+  for (const s of standard.sessions(nowMs, null)) {
+    if (seen.has(s.date)) continue;
+    seen.add(s.date);
+    out.push({ date: s.date, time: s.time, blocked: blocked.has(s.date.replace(/-/g, "")) });
+  }
+  return out;
+}
+
 module.exports = {
+  planNoDates, workshopDates, blockedFromCells, compressDates, daysBetween,
   aggregateStats, verifyGoogleIdToken, signSession, verifySession, parseAdminEmails, roleFor, SESSION_TTL_MS, ROLES, _resetCerts };
